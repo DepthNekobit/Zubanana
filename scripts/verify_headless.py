@@ -101,7 +101,42 @@ def main():
     for edge in scene.edges():
         assert edge.source is not victim and edge.dest is not victim
 
-    print("OK  nodes/edges/connect/save/load/export/delete all verified")
+    # 8. Inline label editing: begin -> type -> commit / cancel / click-away.
+    n = scene.add_node("process", QPointF(-400, -400), center=True, text="旧")
+    n.edit_label()
+    assert n._editing and scene._editing_node is n, "edit mode active"
+    n._editor.setPlainText("新ラベル")
+    n.commit_edit()
+    assert not n._editing and scene._editing_node is None, "edit mode cleared"
+    assert n._editor is None and n.text == "新ラベル", "commit stored text"
+
+    n.edit_label()
+    n._editor.setPlainText("捨てる")
+    n.cancel_edit()
+    assert n.text == "新ラベル", "cancel discards edit"
+
+    n.edit_label()
+    n._editor.setPlainText("確定テキスト")
+    scene.finish_active_edit()  # e.g. click-away / save
+    assert n.text == "確定テキスト", "finish_active_edit commits"
+
+    # rendering while editing must not crash
+    n.edit_label()
+    assert io.export_png(scene, os.path.join(OUT, "editing.png")), "render while editing"
+    assert not n._editing, "export committed the pending edit"
+    scene.remove_node(n)
+
+    # 9. Edge labels persist through save/load.
+    labeled = scene.add_node("decision", QPointF(-400, 0), center=True, text="?")
+    tgt = scene.add_node("terminal", QPointF(-400, 160), center=True, text="END")
+    edge = scene.add_edge(labeled, tgt, "Yes")
+    assert edge.to_dict()["label"] == "Yes"
+    proj2 = os.path.join(OUT, "labels.lbproj")
+    io.save_project(scene, proj2)
+    io.load_project(scene, proj2)
+    assert any(e.label == "Yes" for e in scene.edges()), "edge label survives reload"
+
+    print("OK  nodes/edges/connect/save/load/export/delete/inline-edit all verified")
     print("PNG:", png, os.path.getsize(png), "bytes")
     print("PDF:", pdf, os.path.getsize(pdf), "bytes")
     print("SVG:", svg, os.path.getsize(svg), "bytes")

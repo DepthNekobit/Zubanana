@@ -52,7 +52,13 @@ class FlowView(QGraphicsView):
 
     # -- pan ----------------------------------------------------------------
     def mousePressEvent(self, event):
-        empty = self.itemAt(event.position().toPoint()) is None
+        scene = self.scene()
+        clicked = self.itemAt(event.position().toPoint())
+        # Commit an in-progress inline edit unless the click lands in its editor.
+        editing = getattr(scene, "_editing_node", None) if scene else None
+        if editing is not None and clicked is not editing._editor:
+            editing.commit_edit()
+        empty = clicked is None
         if event.button() == Qt.MiddleButton or (event.button() == Qt.LeftButton and empty):
             self._panning = True
             self._pan_last = event.position().toPoint()
@@ -88,6 +94,11 @@ class FlowView(QGraphicsView):
 
     # -- keys ---------------------------------------------------------------
     def keyPressEvent(self, event):
+        # While a label is being edited, let the text editor handle keys
+        # (Delete/Backspace/Escape must edit text, not delete nodes).
+        if getattr(self.scene(), "_editing_node", None) is not None:
+            super().keyPressEvent(event)
+            return
         if event.key() in (Qt.Key_Delete, Qt.Key_Backspace):
             self.scene().delete_selected()
             event.accept()

@@ -55,9 +55,9 @@ class MainWindow(QMainWindow):
         self._add_action(file_menu, "終了", self.close, QKeySequence.Quit)
 
         edit_menu = bar.addMenu("編集")
-        self._add_action(
-            edit_menu, "選択を削除", self.scene.delete_selected, QKeySequence.Delete
-        )
+        # No Delete accelerator here: the canvas view handles the Delete key
+        # itself so it doesn't hijack Delete while a label is being edited.
+        self._add_action(edit_menu, "選択を削除 (Delete)", self.scene.delete_selected)
 
         view_menu = bar.addMenu("表示")
         self._add_action(view_menu, "拡大", self.view.zoom_in, QKeySequence.ZoomIn)
@@ -180,6 +180,7 @@ class MainWindow(QMainWindow):
 
     # -- helpers ------------------------------------------------------------
     def _confirm_discard(self) -> bool:
+        self.scene.finish_active_edit()
         if not self.scene.is_dirty():
             return True
         reply = QMessageBox.question(
@@ -200,10 +201,11 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             "使い方",
-            "・空白をダブルクリック: ノードを作成\n"
+            "・空白をダブルクリック: ノードを作成（その場で文字入力）\n"
             "・ノードにマウスを乗せて端の○からドラッグ: 矢印で接続\n"
             "  （空白で離すと新しいノードを作って自動接続）\n"
-            "・ノードをダブルクリック: ラベルを編集\n"
+            "・ノードをダブルクリック: その場でラベルを編集（Enterで確定 / Escで取消）\n"
+            "・矢印をダブルクリック: ラベル（Yes/No など）を編集\n"
             "・右クリック: 種類変更 / 削除\n"
             "・ドラッグで移動、Delete で削除\n"
             "・空白ドラッグ/中ボタン: 画面移動、ホイール: 拡大縮小",

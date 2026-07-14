@@ -14,10 +14,13 @@ from PySide6.QtGui import (
     QPainterPath,
     QPen,
     QPolygonF,
+    QTextCursor,
+    QTextOption,
 )
 from PySide6.QtWidgets import (
     QGraphicsEllipseItem,
     QGraphicsItem,
+    QGraphicsTextItem,
     QInputDialog,
     QMenu,
 )
@@ -64,6 +67,40 @@ class PortHandle(QGraphicsEllipseItem):
         event.accept()
 
 
+class _LabelEditor(QGraphicsTextItem):
+    """On-canvas text editor shown while a node's label is being edited."""
+
+    def __init__(self, node: "NodeItem"):
+        super().__init__(node)
+        self.node = node
+        self.setTextInteractionFlags(Qt.TextEditorInteraction)
+        self.setDefaultTextColor(QColor(TEXT_COLOR))
+        font = QFont()
+        font.setPointSize(10)
+        self.setFont(font)
+        self.setZValue(30)
+        option = QTextOption(Qt.AlignCenter)
+        option.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        self.document().setDefaultTextOption(option)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and not (
+            event.modifiers() & Qt.ShiftModifier
+        ):
+            self.node.commit_edit()
+            event.accept()
+            return
+        if event.key() == Qt.Key_Escape:
+            self.node.cancel_edit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self.node.commit_edit()
+
+
 class NodeItem(QGraphicsItem):
     """A flowchart node. Shape depends on ``node_type``."""
 
@@ -78,6 +115,8 @@ class NodeItem(QGraphicsItem):
         self.height = float(meta["h"])
         self.text = meta["placeholder"]
         self.edges: list["EdgeItem"] = []
+        self._editor: _LabelEditor | None = None
+        self._editing = False
 
         self.setFlag(QGraphicsItem.ItemIsMovable, True)
         self.setFlag(QGraphicsItem.ItemIsSelectable, True)
@@ -161,16 +200,17 @@ class NodeItem(QGraphicsItem):
             painter.setPen(QPen(QColor(meta["stroke"]), 2.0))
         painter.drawPath(path)
 
-        painter.setPen(QPen(QColor(TEXT_COLOR)))
-        font = QFont()
-        font.setPointSize(10)
-        painter.setFont(font)
-        text_rect = QRectF(6, 6, self.width - 12, self.height - 12)
-        painter.drawText(
-            text_rect,
-            int(Qt.AlignCenter | Qt.TextWordWrap),
-            self.text,
-        )
+        if not self._editing:
+            painter.setPen(QPen(QColor(TEXT_COLOR)))
+            font = QFont()
+            font.setPointSize(10)
+            painter.setFont(font)
+            text_rect = QRectF(6, 6, self.width - 12, self.height - 12)
+            painter.drawText(
+                text_rect,
+                int(Qt.AlignCenter | Qt.TextWordWrap),
+                self.text,
+            )
 
     # -- interaction --------------------------------------------------------
     def hoverEnterEvent(self, event):
@@ -215,13 +255,58 @@ class NodeItem(QGraphicsItem):
             self.change_type(chosen.data())
 
     def edit_label(self):
-        parent = self.scene().views()[0] if self.scene() and self.scene().views() else None
-        text, ok = QInputDialog.getText(parent, "ラベル", "テキスト:", text=self.text)
-        if ok:
-            self.text = text
-            self.update()
-            if self.scene():
-                self.scene().mark_changed()
+        """Start on-canvas (inline) editing of this node's label."""
+        if self._editing:
+            return
+        self._editing = True
+        self._editor = _LabelEditor(self)
+        self._editor.setPlainText(self.text)
+        self._editor.setTextWidth(self.width - 8)
+        self._position_editor()
+        if self.scene():
+            self.scene()._editing_node = self
+        self.update()
+        cursor = self._editor.textCursor()
+        cursor.select(QTextCursor.Document)
+        self._editor.setTextCursor(cursor)
+        self._editor.setFocus()
+
+    def _position_editor(self):
+        if self._editor is None:
+            return
+        rect = self._editor.boundingRect()
+        self._editor.setPos(
+            (self.width - rect.width()) / 2,
+            (self.height - rect.height()) / 2,
+        )
+
+    def commit_edit(self):
+        if not self._editing or self._editor is None:
+            return
+        text = self._editor.toPlainText().strip()
+        self._teardown_editor()
+        self.text = text
+        self.update()
+        if self.scene():
+            self.scene().mark_changed()
+
+    def cancel_edit(self):
+        if not self._editing:
+            return
+        self._teardown_editor()
+        self.update()
+
+    def _teardown_editor(self):
+        editor = self._editor
+        self._editor = None
+        self._editing = False
+        if self.scene() and getattr(self.scene(), "_editing_node", None) is self:
+            self.scene()._editing_node = None
+        if editor is not None:
+            editor.clearFocus()
+            if editor.scene() is not None:
+                editor.scene().removeItem(editor)
+            editor.setParentItem(None)
 
     def change_type(self, node_type: str):
         if node_type not in NODE_TYPES or node_type == self.node_type:
@@ -379,6 +464,22 @@ class EdgeItem(QGraphicsItem):
             font.setPointSize(9)
             painter.setFont(font)
             painter.drawText(mid + QPointF(6, -4), self.label)
+
+    def mouseDoubleClickEvent(self, event):
+        self.edit_label()
+        event.accept()
+
+    def edit_label(self):
+        views = self.scene().views() if self.scene() else []
+        parent = views[0] if views else None
+        text, ok = QInputDialog.getText(
+            parent, "矢印ラベル", "ラベル (例: Yes / No):", text=self.label
+        )
+        if ok:
+            self.label = text
+            self.update()
+            if self.scene():
+                self.scene().mark_changed()
 
     def to_dict(self) -> dict:
         return {

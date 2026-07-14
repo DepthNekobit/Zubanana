@@ -12,6 +12,7 @@ EXPORT_MARGIN = 24
 
 
 def save_project(scene, path: str):
+    scene.finish_active_edit()
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(scene.to_dict(), fh, ensure_ascii=False, indent=2)
     scene.set_clean()
@@ -31,6 +32,7 @@ def _content_rect(scene) -> QRectF:
 
 
 def export_png(scene, path: str, scale: float = 2.0) -> bool:
+    scene.finish_active_edit()
     scene.clearSelection()
     rect = _content_rect(scene)
     if rect.isEmpty():
@@ -49,6 +51,7 @@ def export_png(scene, path: str, scale: float = 2.0) -> bool:
 
 
 def export_svg(scene, path: str) -> bool:
+    scene.finish_active_edit()
     scene.clearSelection()
     rect = _content_rect(scene)
     if rect.isEmpty():
@@ -67,6 +70,7 @@ def export_svg(scene, path: str) -> bool:
 
 
 def export_pdf(scene, path: str) -> bool:
+    scene.finish_active_edit()
     scene.clearSelection()
     rect = _content_rect(scene)
     if rect.isEmpty():

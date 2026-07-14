@@ -18,6 +18,7 @@ class FlowScene(QGraphicsScene):
         self._default_type = DEFAULT_NODE_TYPE
         self._connect_source: NodeItem | None = None
         self._temp_edge: QGraphicsLineItem | None = None
+        self._editing_node: NodeItem | None = None
         self._dirty = False
 
     # -- state --------------------------------------------------------------
@@ -29,6 +30,11 @@ class FlowScene(QGraphicsScene):
 
     def is_connecting(self) -> bool:
         return self._connect_source is not None
+
+    def finish_active_edit(self):
+        """Commit any in-progress inline label edit (e.g. on click-away)."""
+        if self._editing_node is not None:
+            self._editing_node.commit_edit()
 
     def mark_changed(self):
         self._dirty = True
@@ -158,6 +164,7 @@ class FlowScene(QGraphicsScene):
         self.clear()
         self._connect_source = None
         self._temp_edge = None
+        self._editing_node = None
 
     def load_dict(self, data: dict):
         self.clear_all()
