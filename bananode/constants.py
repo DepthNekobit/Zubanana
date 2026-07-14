@@ -1,0 +1,61 @@
+"""Shared constants: node types, geometry, colors."""
+
+# Project file format version.
+PROJECT_VERSION = 1
+PROJECT_EXTENSION = "lbproj"
+
+# Canvas grid (px) used for snapping node positions.
+GRID_SIZE = 20
+
+# Radius (px) of the connection handles shown around a hovered node.
+PORT_RADIUS = 6
+
+# Arrowhead size (px) at the end of an edge.
+ARROW_SIZE = 12
+
+# Node type metadata. Each entry drives the palette, default geometry,
+# fill / stroke colors and the placeholder label used on creation.
+NODE_TYPES = {
+    "terminal": {
+        "label": "開始/終了",
+        "w": 140,
+        "h": 56,
+        "fill": "#E7F6EC",
+        "stroke": "#3F9D5B",
+        "placeholder": "開始",
+    },
+    "process": {
+        "label": "処理",
+        "w": 150,
+        "h": 64,
+        "fill": "#E8F0FE",
+        "stroke": "#4A6FA5",
+        "placeholder": "処理",
+    },
+    "decision": {
+        "label": "分岐",
+        "w": 160,
+        "h": 100,
+        "fill": "#FFF4E5",
+        "stroke": "#C98A3B",
+        "placeholder": "条件?",
+    },
+    "io": {
+        "label": "入出力",
+        "w": 160,
+        "h": 66,
+        "fill": "#F3E8FD",
+        "stroke": "#8A5CC0",
+        "placeholder": "入出力",
+    },
+}
+
+# Order used to lay out the palette / toolbar.
+NODE_TYPE_ORDER = ["terminal", "process", "decision", "io"]
+
+# Default type used when a node is created by double-clicking empty canvas.
+DEFAULT_NODE_TYPE = "process"
+
+TEXT_COLOR = "#20303F"
+EDGE_COLOR = "#5A6572"
+SELECTION_COLOR = "#2F6BE0"
