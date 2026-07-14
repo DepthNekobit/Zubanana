@@ -77,6 +77,21 @@ def main():
     for path in (png, pdf, svg):
         assert os.path.getsize(path) > 0, f"non-empty {path}"
 
+    # 6b. Failed exports (unwritable path) must report False, not succeed silently.
+    bad = "/no/such/dir/should_not_exist/chart"
+    assert io.export_svg(scene, bad + ".svg") is False, "svg export must report failure"
+    assert io.export_pdf(scene, bad + ".pdf") is False, "pdf export must report failure"
+
+    # 6c. IO edges must attach to the parallelogram outline, not the bounding box.
+    io_node = scene.add_node("io", QPointF(600, 600), text="判定")
+    io_node.setPos(QPointF(600, 600))
+    center = io_node.center_scene()
+    left_point = io_node.boundary_point(QPointF(center.x() - 1000, center.y()))
+    inset = left_point.x() - io_node.pos().x()  # distance from node's left bbox edge
+    expected = io_node.width * 0.09  # slanted outline at mid-height
+    assert abs(inset - expected) < 1.5, f"io boundary inset {inset} != {expected}"
+    scene.remove_node(io_node)
+
     # 7. Delete propagation: removing a node removes its edges.
     #    (fetch a fresh reference: reload above replaced the C++ objects)
     victim = next(n for n in scene.nodes() if n.text == "正常?")

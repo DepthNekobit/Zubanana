@@ -59,6 +59,8 @@ def export_svg(scene, path: str) -> bool:
     generator.setViewBox(QRectF(0, 0, rect.width(), rect.height()))
     generator.setTitle("Bananode flowchart")
     painter = QPainter(generator)
+    if not painter.isActive():
+        return False  # device could not be opened / written
     scene.render(painter, QRectF(0, 0, rect.width(), rect.height()), rect)
     painter.end()
     return True
@@ -74,6 +76,8 @@ def export_pdf(scene, path: str) -> bool:
     writer.setResolution(300)
     writer.setTitle("Bananode flowchart")
     painter = QPainter(writer)
+    if not painter.isActive():
+        return False  # device could not be opened / written
     page = QRectF(0, 0, writer.width(), writer.height())
     scene.render(painter, page, rect, Qt.KeepAspectRatio)
     painter.end()

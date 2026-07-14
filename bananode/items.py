@@ -117,6 +117,11 @@ class NodeItem(QGraphicsItem):
         pad = PORT_RADIUS + 2
         return QRectF(-pad, -pad, self.width + 2 * pad, self.height + 2 * pad)
 
+    def _io_points(self) -> list[tuple[float, float]]:
+        w, h = self.width, self.height
+        skew = w * 0.18
+        return [(skew, 0), (w, 0), (w - skew, h), (0, h)]
+
     def _shape_path(self) -> QPainterPath:
         w, h = self.width, self.height
         path = QPainterPath()
@@ -135,17 +140,7 @@ class NodeItem(QGraphicsItem):
             )
             path.closeSubpath()
         elif self.node_type == "io":
-            skew = w * 0.18
-            path.addPolygon(
-                QPolygonF(
-                    [
-                        QPointF(skew, 0),
-                        QPointF(w, 0),
-                        QPointF(w - skew, h),
-                        QPointF(0, h),
-                    ]
-                )
-            )
+            path.addPolygon(QPolygonF([QPointF(x, y) for x, y in self._io_points()]))
             path.closeSubpath()
         else:  # process
             path.addRect(0, 0, w, h)
@@ -252,6 +247,32 @@ class NodeItem(QGraphicsItem):
     def center_scene(self) -> QPointF:
         return self.mapToScene(QPointF(self.width / 2, self.height / 2))
 
+    def _rect_ray_t(self, dx: float, dy: float) -> float:
+        hw, hh = self.width / 2, self.height / 2
+        tx = hw / abs(dx) if dx else math.inf
+        ty = hh / abs(dy) if dy else math.inf
+        return min(tx, ty)
+
+    def _polygon_ray_t(self, points: list[tuple[float, float]], dx: float, dy: float) -> float:
+        """Smallest t>0 where ray (center + t*(dx,dy)) crosses the polygon outline."""
+        cx, cy = self.width / 2, self.height / 2
+        best_t: float | None = None
+        n = len(points)
+        for i in range(n):
+            ax, ay = points[i]
+            bx, by = points[(i + 1) % n]
+            ex, ey = bx - ax, by - ay
+            det = ex * dy - dx * ey
+            if abs(det) < 1e-9:
+                continue  # ray parallel to this edge
+            fx, fy = ax - cx, ay - cy
+            t = (ex * fy - fx * ey) / det
+            s = (dx * fy - dy * fx) / det
+            if t > 0 and -1e-9 <= s <= 1 + 1e-9:
+                if best_t is None or t < best_t:
+                    best_t = t
+        return best_t if best_t is not None else self._rect_ray_t(dx, dy)
+
     def boundary_point(self, toward_scene: QPointF) -> QPointF:
         """Point on the node outline along the ray to ``toward_scene``."""
         center = self.center_scene()
@@ -259,13 +280,13 @@ class NodeItem(QGraphicsItem):
         dy = toward_scene.y() - center.y()
         if dx == 0 and dy == 0:
             return center
-        hw, hh = self.width / 2, self.height / 2
         if self.node_type == "decision":
+            hw, hh = self.width / 2, self.height / 2
             t = 1.0 / (abs(dx) / hw + abs(dy) / hh)
+        elif self.node_type == "io":
+            t = self._polygon_ray_t(self._io_points(), dx, dy)
         else:
-            tx = hw / abs(dx) if dx else math.inf
-            ty = hh / abs(dy) if dy else math.inf
-            t = min(tx, ty)
+            t = self._rect_ray_t(dx, dy)
         return QPointF(center.x() + dx * t, center.y() + dy * t)
 
     def to_dict(self) -> dict:
