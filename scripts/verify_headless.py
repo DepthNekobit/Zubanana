@@ -56,7 +56,7 @@ def main():
     # 4. Boundary routing sanity: endpoints must lie on/inside node bounds.
     for edge in scene.edges():
         edge.adjust()
-        assert edge._line.length() > 0, "edge line has length"
+        assert edge._path.length() > 0, "edge path has length"
 
     # 5. Save / load roundtrip.
     proj = os.path.join(OUT, "sample.lbproj")
@@ -136,7 +136,62 @@ def main():
     io.load_project(scene, proj2)
     assert any(e.label == "Yes" for e in scene.edges()), "edge label survives reload"
 
-    print("OK  nodes/edges/connect/save/load/export/delete/inline-edit all verified")
+    # 10. Undo / redo over a fresh scene.
+    scene.clear_all()
+    scene.reset_history()
+    a = scene.add_node("process", QPointF(0, 0), center=True, text="A")
+    scene.commit_history()  # 1 node
+    b = scene.add_node("process", QPointF(0, 150), center=True, text="B")
+    scene.add_edge(a, b)
+    scene.commit_history()  # 2 nodes + edge
+    assert len(scene.nodes()) == 2 and len(scene.edges()) == 1
+    scene.history.undo()  # back to 1 node
+    assert len(scene.nodes()) == 1 and len(scene.edges()) == 0, "undo removed node+edge"
+    scene.history.undo()  # back to empty
+    assert len(scene.nodes()) == 0, "undo removed first node"
+    scene.history.redo()  # 1 node again
+    assert len(scene.nodes()) == 1, "redo restored node"
+    scene.history.redo()  # 2 nodes + edge
+    assert len(scene.nodes()) == 2 and len(scene.edges()) == 1, "redo restored all"
+
+    # 11. Copy / paste (with an internal edge) and duplicate.
+    for n in scene.nodes():
+        n.setSelected(True)
+    before = len(scene.nodes())
+    pasted = scene.paste_data(scene.copy_selection())
+    assert len(scene.nodes()) == before + 2, "paste added 2 nodes"
+    assert len(scene.edges()) == 2, "paste copied the internal edge"
+    assert all(p.isSelected() for p in pasted), "pasted nodes are selected"
+    # pasted node ids are fresh
+    assert len({n.id for n in scene.nodes()}) == len(scene.nodes()), "unique ids"
+
+    # 12. Edge line styles: orthogonal default, switchable, persisted.
+    e = scene.edges()[0]
+    assert e.style == "orthogonal", "default style is orthogonal (カクカク)"
+    for style in ("straight", "curved", "orthogonal"):
+        e.set_style(style)
+        e.adjust()
+        assert e.style == style and e._path.length() > 0, f"style {style} renders"
+    e.set_style("curved")
+    proj3 = os.path.join(OUT, "styles.lbproj")
+    io.save_project(scene, proj3)
+    io.load_project(scene, proj3)
+    assert any(x.style == "curved" for x in scene.edges()), "edge style survives reload"
+
+    # 13. Auto layout arranges connected nodes into top-down layers.
+    scene.clear_all()
+    scene.reset_history()
+    s0 = scene.add_node("terminal", QPointF(300, 5), center=True, text="開始")
+    s1 = scene.add_node("process", QPointF(-100, -50), center=True, text="処理")
+    s2 = scene.add_node("decision", QPointF(500, 400), center=True, text="判定")
+    scene.add_edge(s0, s1)
+    scene.add_edge(s1, s2)
+    scene.auto_layout()
+    ys = [s0.pos().y(), s1.pos().y(), s2.pos().y()]
+    assert ys[0] < ys[1] < ys[2], f"auto_layout should stack by depth, got {ys}"
+
+    print("OK  nodes/edges/connect/save/load/export/delete/inline-edit/"
+          "undo-redo/copy-paste/edge-styles/auto-layout all verified")
     print("PNG:", png, os.path.getsize(png), "bytes")
     print("PDF:", pdf, os.path.getsize(pdf), "bytes")
     print("SVG:", svg, os.path.getsize(svg), "bytes")

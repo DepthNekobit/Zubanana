@@ -56,6 +56,15 @@ NODE_TYPE_ORDER = ["terminal", "process", "decision", "io"]
 # Default type used when a node is created by double-clicking empty canvas.
 DEFAULT_NODE_TYPE = "process"
 
+# Edge line styles. "orthogonal" = right-angle (カクカク) elbows.
+EDGE_STYLES = {
+    "orthogonal": "カクカク",
+    "straight": "直線",
+    "curved": "曲線",
+}
+EDGE_STYLE_ORDER = ["orthogonal", "straight", "curved"]
+DEFAULT_EDGE_STYLE = "orthogonal"
+
 TEXT_COLOR = "#20303F"
 EDGE_COLOR = "#5A6572"
 SELECTION_COLOR = "#2F6BE0"

@@ -15,7 +15,13 @@ from PySide6.QtWidgets import (
 )
 
 from . import __app_name__, __version__, io
-from .constants import NODE_TYPES, NODE_TYPE_ORDER, PROJECT_EXTENSION
+from .constants import (
+    EDGE_STYLES,
+    EDGE_STYLE_ORDER,
+    NODE_TYPES,
+    NODE_TYPE_ORDER,
+    PROJECT_EXTENSION,
+)
 from .scene import FlowScene
 from .view import FlowView
 
@@ -55,9 +61,17 @@ class MainWindow(QMainWindow):
         self._add_action(file_menu, "終了", self.close, QKeySequence.Quit)
 
         edit_menu = bar.addMenu("編集")
-        # No Delete accelerator here: the canvas view handles the Delete key
-        # itself so it doesn't hijack Delete while a label is being edited.
+        # No accelerators here: the canvas view handles these keys itself so
+        # they don't get hijacked while a label is being edited.
+        self._add_action(edit_menu, "元に戻す (Ctrl+Z)", self.scene.history.undo)
+        self._add_action(edit_menu, "やり直し (Ctrl+Y)", self.scene.history.redo)
+        edit_menu.addSeparator()
+        self._add_action(edit_menu, "コピー (Ctrl+C)", self.scene.copy_selected)
+        self._add_action(edit_menu, "貼り付け (Ctrl+V)", self.scene.paste_clipboard)
+        self._add_action(edit_menu, "複製 (Ctrl+D)", self.scene.duplicate_selected)
+        edit_menu.addSeparator()
         self._add_action(edit_menu, "選択を削除 (Delete)", self.scene.delete_selected)
+        self._add_action(edit_menu, "自動整列", self.scene.auto_layout)
 
         view_menu = bar.addMenu("表示")
         self._add_action(view_menu, "拡大", self.view.zoom_in, QKeySequence.ZoomIn)
@@ -87,6 +101,21 @@ class MainWindow(QMainWindow):
             self._type_group.addAction(act)
             toolbar.addAction(act)
 
+        toolbar.addSeparator()
+        toolbar.addWidget(self._toolbar_label("線"))
+        self._style_group = QActionGroup(self)
+        self._style_group.setExclusive(True)
+        for style in EDGE_STYLE_ORDER:
+            act = QAction(EDGE_STYLES[style], self)
+            act.setCheckable(True)
+            act.setData(style)
+            act.setChecked(style == self.scene.default_edge_style())
+            act.triggered.connect(
+                lambda checked, s=style: self.scene.set_default_edge_style(s)
+            )
+            self._style_group.addAction(act)
+            toolbar.addAction(act)
+
     def _toolbar_label(self, text: str) -> QWidget:
         from PySide6.QtWidgets import QLabel
 
@@ -108,6 +137,7 @@ class MainWindow(QMainWindow):
             return
         self.scene.clear_all()
         self.scene.set_clean()
+        self.scene.reset_history()
         self.current_path = None
         self._update_title()
 
@@ -122,6 +152,7 @@ class MainWindow(QMainWindow):
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "エラー", f"読み込みに失敗しました:\n{exc}")
             return
+        self.scene.reset_history()
         self.current_path = path
         self._update_title()
 
@@ -206,8 +237,13 @@ class MainWindow(QMainWindow):
             "  （空白で離すと新しいノードを作って自動接続）\n"
             "・ノードをダブルクリック: その場でラベルを編集（Enterで確定 / Escで取消）\n"
             "・矢印をダブルクリック: ラベル（Yes/No など）を編集\n"
+            "・矢印を右クリック: 線のスタイル（カクカク/直線/曲線）を変更\n"
             "・右クリック: 種類変更 / 削除\n"
             "・ドラッグで移動、Delete で削除\n"
+            "・Ctrl+Z 元に戻す / Ctrl+Y やり直し\n"
+            "・Ctrl+C コピー / Ctrl+V 貼り付け / Ctrl+D 複製\n"
+            "・「編集 → 自動整列」で上から下へ自動レイアウト\n"
+            "・左パレット「線」: 新しい矢印の既定スタイル（初期はカクカク）\n"
             "・空白ドラッグ/中ボタン: 画面移動、ホイール: 拡大縮小",
         )
 

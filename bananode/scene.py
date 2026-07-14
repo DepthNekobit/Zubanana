@@ -6,8 +6,19 @@ from PySide6.QtCore import QPointF, Qt, QLineF
 from PySide6.QtGui import QColor, QPen, QTransform
 from PySide6.QtWidgets import QGraphicsLineItem, QGraphicsScene
 
-from .constants import DEFAULT_NODE_TYPE, PROJECT_VERSION, SELECTION_COLOR
+from .constants import (
+    DEFAULT_EDGE_STYLE,
+    DEFAULT_NODE_TYPE,
+    GRID_SIZE,
+    PROJECT_VERSION,
+    SELECTION_COLOR,
+)
+from .history import History
 from .items import EdgeItem, NodeItem
+
+
+def _snap(value: float) -> float:
+    return round(value / GRID_SIZE) * GRID_SIZE
 
 
 class FlowScene(QGraphicsScene):
@@ -16,10 +27,13 @@ class FlowScene(QGraphicsScene):
         self.setSceneRect(-4000, -4000, 8000, 8000)
         self.setBackgroundBrush(QColor("#FAFBFC"))
         self._default_type = DEFAULT_NODE_TYPE
+        self._default_edge_style = DEFAULT_EDGE_STYLE
         self._connect_source: NodeItem | None = None
         self._temp_edge: QGraphicsLineItem | None = None
         self._editing_node: NodeItem | None = None
+        self._clipboard: dict | None = None
         self._dirty = False
+        self.history = History(self)
 
     # -- state --------------------------------------------------------------
     def set_default_type(self, node_type: str):
@@ -27,6 +41,18 @@ class FlowScene(QGraphicsScene):
 
     def default_type(self) -> str:
         return self._default_type
+
+    def set_default_edge_style(self, style: str):
+        self._default_edge_style = style
+
+    def default_edge_style(self) -> str:
+        return self._default_edge_style
+
+    def commit_history(self):
+        self.history.commit()
+
+    def reset_history(self):
+        self.history.reset()
 
     def is_connecting(self) -> bool:
         return self._connect_source is not None
@@ -66,13 +92,19 @@ class FlowScene(QGraphicsScene):
         self.mark_changed()
         return node
 
-    def add_edge(self, source: NodeItem, dest: NodeItem, label: str = "") -> EdgeItem | None:
+    def add_edge(
+        self,
+        source: NodeItem,
+        dest: NodeItem,
+        label: str = "",
+        style: str | None = None,
+    ) -> EdgeItem | None:
         if source is dest:
             return None
         for edge in source.edges:
             if edge.source is source and edge.dest is dest:
                 return edge  # avoid duplicate arrows
-        edge = EdgeItem(source, dest, label)
+        edge = EdgeItem(source, dest, label, style or self._default_edge_style)
         self.addItem(edge)
         self.mark_changed()
         return edge
@@ -89,11 +121,16 @@ class FlowScene(QGraphicsScene):
         self.mark_changed()
 
     def delete_selected(self):
+        removed = False
         for item in list(self.selectedItems()):
             if isinstance(item, NodeItem):
                 self.remove_node(item)
+                removed = True
             elif isinstance(item, EdgeItem):
                 self.remove_edge(item)
+                removed = True
+        if removed:
+            self.commit_history()
 
     # -- connection drag ----------------------------------------------------
     def begin_connection(self, node: NodeItem, scene_pos: QPointF):
@@ -125,6 +162,7 @@ class FlowScene(QGraphicsScene):
             target = self.add_node(self._default_type, scene_pos, center=True)
         self.add_edge(source, target)
         source.set_ports_visible(False)
+        self.commit_history()
 
     def _node_at(self, scene_pos: QPointF, exclude: NodeItem | None = None) -> NodeItem | None:
         from .items import PortHandle
@@ -141,6 +179,7 @@ class FlowScene(QGraphicsScene):
         item = self.itemAt(event.scenePos(), QTransform())
         if item is None:
             node = self.add_node(self._default_type, event.scenePos(), center=True)
+            self.commit_history()
             node.edit_label()
             event.accept()
             return
@@ -154,10 +193,15 @@ class FlowScene(QGraphicsScene):
         return [it for it in self.items() if isinstance(it, EdgeItem)]
 
     def to_dict(self) -> dict:
+        # Deterministic ordering keeps snapshot comparison (undo/redo) stable.
+        nodes = sorted(self.nodes(), key=lambda n: n.id)
+        edges = sorted(
+            self.edges(), key=lambda e: (e.source.id, e.dest.id, e.label, e.style)
+        )
         return {
             "version": PROJECT_VERSION,
-            "nodes": [n.to_dict() for n in self.nodes()],
-            "edges": [e.to_dict() for e in self.edges()],
+            "nodes": [n.to_dict() for n in nodes],
+            "edges": [e.to_dict() for e in edges],
         }
 
     def clear_all(self):
@@ -183,6 +227,123 @@ class FlowScene(QGraphicsScene):
             src = id_map.get(ed.get("from"))
             dst = id_map.get(ed.get("to"))
             if src and dst:
-                edge = EdgeItem(src, dst, ed.get("label", ""))
+                edge = EdgeItem(
+                    src, dst, ed.get("label", ""), ed.get("style", DEFAULT_EDGE_STYLE)
+                )
                 self.addItem(edge)
         self.set_clean()
+
+    # -- clipboard ----------------------------------------------------------
+    def copy_selection(self) -> dict | None:
+        nodes = [it for it in self.selectedItems() if isinstance(it, NodeItem)]
+        if not nodes:
+            return None
+        ids = {n.id for n in nodes}
+        edges = [
+            e.to_dict()
+            for e in self.edges()
+            if e.source.id in ids and e.dest.id in ids
+        ]
+        return {"nodes": [n.to_dict() for n in nodes], "edges": edges}
+
+    def copy_selected(self) -> dict | None:
+        data = self.copy_selection()
+        if data:
+            self._clipboard = data
+        return data
+
+    def paste_clipboard(self) -> list[NodeItem]:
+        if self._clipboard:
+            return self.paste_data(self._clipboard)
+        return []
+
+    def duplicate_selected(self) -> list[NodeItem]:
+        data = self.copy_selection()
+        if data:
+            return self.paste_data(data)
+        return []
+
+    def paste_data(self, data: dict, offset: float = GRID_SIZE) -> list[NodeItem]:
+        if not data or not data.get("nodes"):
+            return []
+        import uuid
+
+        id_map: dict[str, str] = {}
+        new_nodes: list[NodeItem] = []
+        self.clearSelection()
+        for nd in data["nodes"]:
+            new_id = uuid.uuid4().hex[:8]
+            id_map[nd["id"]] = new_id
+            node = NodeItem(nd.get("type", "process"), new_id)
+            node.text = nd.get("text", "")
+            if nd.get("w") and nd.get("h"):
+                node.set_size(nd["w"], nd["h"])
+            node.setPos(QPointF(nd.get("x", 0) + offset, nd.get("y", 0) + offset))
+            self.addItem(node)
+            node.setSelected(True)
+            new_nodes.append(node)
+        by_id = {n.id: n for n in new_nodes}
+        for ed in data.get("edges", []):
+            src = by_id.get(id_map.get(ed.get("from")))
+            dst = by_id.get(id_map.get(ed.get("to")))
+            if src and dst:
+                self.addItem(
+                    EdgeItem(src, dst, ed.get("label", ""), ed.get("style", DEFAULT_EDGE_STYLE))
+                )
+        if new_nodes:
+            self.mark_changed()
+            self.commit_history()
+        return new_nodes
+
+    # -- auto layout --------------------------------------------------------
+    def auto_layout(self):
+        """Arrange nodes top-down in layers derived from edge direction."""
+        from collections import deque
+
+        nodes = self.nodes()
+        if not nodes:
+            return
+        self.finish_active_edit()
+        by_id = {n.id: n for n in nodes}
+        succ: dict[str, list[str]] = {nid: [] for nid in by_id}
+        indeg: dict[str, int] = {nid: 0 for nid in by_id}
+        for e in self.edges():
+            if e.source.id in by_id and e.dest.id in by_id:
+                succ[e.source.id].append(e.dest.id)
+                indeg[e.dest.id] += 1
+
+        layer = {nid: 0 for nid in by_id}
+        work = dict(indeg)
+        queue = deque([nid for nid in by_id if work[nid] == 0])
+        if not queue:  # cyclic graph: start from everything
+            queue = deque(by_id.keys())
+        seen: set[str] = set()
+        while queue:
+            nid = queue.popleft()
+            if nid in seen:
+                continue
+            seen.add(nid)
+            for m in succ[nid]:
+                layer[m] = max(layer[m], layer[nid] + 1)
+                work[m] -= 1
+                if work[m] <= 0 and m not in seen:
+                    queue.append(m)
+
+        layers: dict[int, list[str]] = {}
+        for nid in by_id:
+            layers.setdefault(layer[nid], []).append(nid)
+
+        v_gap, h_gap = 60.0, 40.0
+        y = 0.0
+        for li in sorted(layers):
+            row = sorted(layers[li], key=lambda nid: by_id[nid].pos().x())
+            total_w = sum(by_id[nid].width for nid in row) + h_gap * (len(row) - 1)
+            row_h = max(by_id[nid].height for nid in row)
+            x = -total_w / 2
+            for nid in row:
+                node = by_id[nid]
+                node.setPos(QPointF(_snap(x), _snap(y)))
+                x += node.width + h_gap
+            y += row_h + v_gap
+        self.mark_changed()
+        self.commit_history()

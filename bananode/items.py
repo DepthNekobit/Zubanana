@@ -5,13 +5,14 @@ from __future__ import annotations
 import math
 import uuid
 
-from PySide6.QtCore import QLineF, QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
     QBrush,
     QColor,
     QFont,
     QPainter,
     QPainterPath,
+    QPainterPathStroker,
     QPen,
     QPolygonF,
     QTextCursor,
@@ -27,7 +28,10 @@ from PySide6.QtWidgets import (
 
 from .constants import (
     ARROW_SIZE,
+    DEFAULT_EDGE_STYLE,
     EDGE_COLOR,
+    EDGE_STYLES,
+    EDGE_STYLE_ORDER,
     GRID_SIZE,
     NODE_TYPES,
     NODE_TYPE_ORDER,
@@ -249,8 +253,10 @@ class NodeItem(QGraphicsItem):
         if chosen is edit_act:
             self.edit_label()
         elif chosen is delete_act:
-            if self.scene():
-                self.scene().remove_node(self)
+            scene = self.scene()
+            if scene:
+                scene.remove_node(self)
+                scene.commit_history()
         elif chosen.data():
             self.change_type(chosen.data())
 
@@ -289,6 +295,7 @@ class NodeItem(QGraphicsItem):
         self.update()
         if self.scene():
             self.scene().mark_changed()
+            self.scene().commit_history()
 
     def cancel_edit(self):
         if not self._editing:
@@ -316,6 +323,7 @@ class NodeItem(QGraphicsItem):
         self.set_size(meta["w"], meta["h"])
         if self.scene():
             self.scene().mark_changed()
+            self.scene().commit_history()
 
     def itemChange(self, change, value):
         if change == QGraphicsItem.ItemPositionChange:
@@ -331,6 +339,18 @@ class NodeItem(QGraphicsItem):
     # -- helpers ------------------------------------------------------------
     def center_scene(self) -> QPointF:
         return self.mapToScene(QPointF(self.width / 2, self.height / 2))
+
+    def side_anchor(self, side: str) -> QPointF:
+        """Center point of one edge of the node (scene coords)."""
+        c = self.center_scene()
+        hw, hh = self.width / 2, self.height / 2
+        if side == "top":
+            return QPointF(c.x(), c.y() - hh)
+        if side == "bottom":
+            return QPointF(c.x(), c.y() + hh)
+        if side == "left":
+            return QPointF(c.x() - hw, c.y())
+        return QPointF(c.x() + hw, c.y())  # right
 
     def _rect_ray_t(self, dx: float, dy: float) -> float:
         hw, hh = self.width / 2, self.height / 2
@@ -387,18 +407,32 @@ class NodeItem(QGraphicsItem):
 
 
 class EdgeItem(QGraphicsItem):
-    """A directed arrow from ``source`` to ``dest`` node."""
+    """A directed arrow from ``source`` to ``dest`` node.
 
-    def __init__(self, source: NodeItem, dest: NodeItem, label: str = ""):
+    ``style`` is one of "orthogonal" (カクカク / right-angle), "straight" or
+    "curved".
+    """
+
+    def __init__(
+        self,
+        source: NodeItem,
+        dest: NodeItem,
+        label: str = "",
+        style: str = DEFAULT_EDGE_STYLE,
+    ):
         super().__init__()
         self.source = source
         self.dest = dest
         self.label = label
+        self.style = style if style in EDGE_STYLES else DEFAULT_EDGE_STYLE
         self.setZValue(-1)
         self.setFlag(QGraphicsItem.ItemIsSelectable, True)
         source.edges.append(self)
         dest.edges.append(self)
-        self._line = QLineF()
+        self._path = QPainterPath()
+        self._tip = QPointF()
+        self._tip_angle = 0.0
+        self._mid = QPointF()
         self.adjust()
 
     def detach(self):
@@ -406,46 +440,85 @@ class EdgeItem(QGraphicsItem):
             if self in node.edges:
                 node.edges.remove(self)
 
+    def _anchors(self):
+        """(start, end, interior_points) for the current style."""
+        cs = self.source.center_scene()
+        cd = self.dest.center_scene()
+        if self.style == "orthogonal":
+            ddx, ddy = cd.x() - cs.x(), cd.y() - cs.y()
+            align_tol = 10.0  # treat near-aligned nodes as a straight connector
+            if abs(ddy) >= abs(ddx):
+                if ddy >= 0:
+                    p1 = self.source.side_anchor("bottom")
+                    p2 = self.dest.side_anchor("top")
+                else:
+                    p1 = self.source.side_anchor("top")
+                    p2 = self.dest.side_anchor("bottom")
+                if abs(p1.x() - p2.x()) <= align_tol:
+                    interior = []
+                else:
+                    mid_y = (p1.y() + p2.y()) / 2
+                    interior = [QPointF(p1.x(), mid_y), QPointF(p2.x(), mid_y)]
+            else:
+                if ddx >= 0:
+                    p1 = self.source.side_anchor("right")
+                    p2 = self.dest.side_anchor("left")
+                else:
+                    p1 = self.source.side_anchor("left")
+                    p2 = self.dest.side_anchor("right")
+                if abs(p1.y() - p2.y()) <= align_tol:
+                    interior = []
+                else:
+                    mid_x = (p1.x() + p2.x()) / 2
+                    interior = [QPointF(mid_x, p1.y()), QPointF(mid_x, p2.y())]
+            return p1, p2, interior
+        # straight / curved anchor on the outline along the center line
+        return self.source.boundary_point(cd), self.dest.boundary_point(cs), []
+
     def adjust(self):
         self.prepareGeometryChange()
-        p1 = self.source.boundary_point(self.dest.center_scene())
-        p2 = self.dest.boundary_point(self.source.center_scene())
-        self._line = QLineF(p1, p2)
+        p1, p2, interior = self._anchors()
+        path = QPainterPath(p1)
+        if self.style == "curved":
+            ddx, ddy = p2.x() - p1.x(), p2.y() - p1.y()
+            if abs(ddy) >= abs(ddx):
+                mid_y = (p1.y() + p2.y()) / 2
+                c1, c2 = QPointF(p1.x(), mid_y), QPointF(p2.x(), mid_y)
+            else:
+                mid_x = (p1.x() + p2.x()) / 2
+                c1, c2 = QPointF(mid_x, p1.y()), QPointF(mid_x, p2.y())
+            path.cubicTo(c1, c2, p2)
+            prev = c2
+        else:
+            for pt in interior:
+                path.lineTo(pt)
+            path.lineTo(p2)
+            prev = interior[-1] if interior else p1
+        self._path = path
+        self._tip = p2
+        self._tip_angle = math.atan2(-(p2.y() - prev.y()), p2.x() - prev.x())
+        self._mid = path.pointAtPercent(0.5) if path.length() > 0 else p1
 
     def boundingRect(self) -> QRectF:
         extra = ARROW_SIZE + 4
-        return (
-            QRectF(self._line.p1(), self._line.p2())
-            .normalized()
-            .adjusted(-extra, -extra, extra, extra)
-        )
+        return self._path.boundingRect().adjusted(-extra, -extra, extra, extra)
 
     def shape(self) -> QPainterPath:
-        path = QPainterPath(self._line.p1())
-        path.lineTo(self._line.p2())
-        stroker_path = QPainterPath()
-        # Widen the clickable area around the thin line.
-        normal = self._line.normalVector().unitVector()
-        offset = QPointF(normal.dx() * 6, normal.dy() * 6)
-        stroker_path.moveTo(self._line.p1() + offset)
-        stroker_path.lineTo(self._line.p2() + offset)
-        stroker_path.lineTo(self._line.p2() - offset)
-        stroker_path.lineTo(self._line.p1() - offset)
-        stroker_path.closeSubpath()
-        return stroker_path
+        stroker = QPainterPathStroker()
+        stroker.setWidth(12)
+        return stroker.createStroke(self._path)
 
     def paint(self, painter: QPainter, option, widget=None):
-        if self._line.length() == 0:
+        if self._path.length() == 0:
             return
         painter.setRenderHint(QPainter.Antialiasing, True)
         color = QColor(SELECTION_COLOR) if self.isSelected() else QColor(EDGE_COLOR)
-        pen = QPen(color, 2.0)
-        painter.setPen(pen)
-        painter.drawLine(self._line)
+        painter.setPen(QPen(color, 2.0))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawPath(self._path)
 
         # Arrowhead at the destination end.
-        angle = math.atan2(-self._line.dy(), self._line.dx())
-        tip = self._line.p2()
+        angle, tip = self._tip_angle, self._tip
         a1 = tip - QPointF(
             math.cos(angle - math.pi / 7) * ARROW_SIZE,
             -math.sin(angle - math.pi / 7) * ARROW_SIZE,
@@ -458,16 +531,50 @@ class EdgeItem(QGraphicsItem):
         painter.drawPolygon(QPolygonF([tip, a1, a2]))
 
         if self.label:
-            mid = self._line.pointAt(0.5)
             painter.setPen(QPen(QColor(TEXT_COLOR)))
             font = QFont()
             font.setPointSize(9)
             painter.setFont(font)
-            painter.drawText(mid + QPointF(6, -4), self.label)
+            painter.drawText(self._mid + QPointF(6, -4), self.label)
+
+    def set_style(self, style: str):
+        if style not in EDGE_STYLES or style == self.style:
+            return
+        self.style = style
+        self.adjust()
+        self.update()
+        if self.scene():
+            self.scene().mark_changed()
+            self.scene().commit_history()
 
     def mouseDoubleClickEvent(self, event):
         self.edit_label()
         event.accept()
+
+    def contextMenuEvent(self, event):
+        menu = QMenu()
+        style_menu = menu.addMenu("線のスタイル")
+        for s in EDGE_STYLE_ORDER:
+            act = style_menu.addAction(EDGE_STYLES[s])
+            act.setCheckable(True)
+            act.setChecked(s == self.style)
+            act.setData(s)
+        edit_act = menu.addAction("ラベルを編集…")
+        menu.addSeparator()
+        delete_act = menu.addAction("削除")
+
+        chosen = menu.exec(event.screenPos())
+        if chosen is None:
+            return
+        if chosen is edit_act:
+            self.edit_label()
+        elif chosen is delete_act:
+            scene = self.scene()
+            if scene:
+                scene.remove_edge(self)
+                scene.commit_history()
+        elif chosen.data():
+            self.set_style(chosen.data())
 
     def edit_label(self):
         views = self.scene().views() if self.scene() else []
@@ -480,10 +587,12 @@ class EdgeItem(QGraphicsItem):
             self.update()
             if self.scene():
                 self.scene().mark_changed()
+                self.scene().commit_history()
 
     def to_dict(self) -> dict:
         return {
             "from": self.source.id,
             "to": self.dest.id,
             "label": self.label,
+            "style": self.style,
         }

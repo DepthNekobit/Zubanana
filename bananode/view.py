@@ -91,20 +91,48 @@ class FlowView(QGraphicsView):
             event.accept()
             return
         super().mouseReleaseEvent(event)
+        # Coalesce a node drag into a single undo step (no-op if nothing moved).
+        scene = self.scene()
+        if scene is not None and event.button() == Qt.LeftButton:
+            scene.commit_history()
 
     # -- keys ---------------------------------------------------------------
     def keyPressEvent(self, event):
+        scene = self.scene()
         # While a label is being edited, let the text editor handle keys
-        # (Delete/Backspace/Escape must edit text, not delete nodes).
-        if getattr(self.scene(), "_editing_node", None) is not None:
+        # (Delete/Backspace/Ctrl+Z/etc. must edit text, not the scene).
+        if getattr(scene, "_editing_node", None) is not None:
             super().keyPressEvent(event)
             return
-        if event.key() in (Qt.Key_Delete, Qt.Key_Backspace):
-            self.scene().delete_selected()
+        key = event.key()
+        mods = event.modifiers()
+        ctrl = bool(mods & Qt.ControlModifier)
+        if ctrl and key == Qt.Key_Z and (mods & Qt.ShiftModifier):
+            scene.history.redo()
             event.accept()
             return
-        if event.key() == Qt.Key_Escape:
-            self.scene().clearSelection()
+        if ctrl and key in (Qt.Key_Z, Qt.Key_Y):
+            (scene.history.redo if key == Qt.Key_Y else scene.history.undo)()
+            event.accept()
+            return
+        if ctrl and key == Qt.Key_C:
+            scene.copy_selected()
+            event.accept()
+            return
+        if ctrl and key == Qt.Key_V:
+            scene.paste_clipboard()
+            event.accept()
+            return
+        if ctrl and key == Qt.Key_D:
+            scene.duplicate_selected()
+            event.accept()
+            return
+        if key in (Qt.Key_Delete, Qt.Key_Backspace):
+            scene.delete_selected()
+            event.accept()
+            return
+        if key == Qt.Key_Escape:
+            scene.clearSelection()
             event.accept()
             return
         super().keyPressEvent(event)
