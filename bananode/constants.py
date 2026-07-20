@@ -48,10 +48,69 @@ NODE_TYPES = {
         "stroke": "#8A5CC0",
         "placeholder": "入出力",
     },
+    "subprocess": {
+        "label": "定義済み処理",
+        "w": 160,
+        "h": 64,
+        "fill": "#E8F0FE",
+        "stroke": "#4A6FA5",
+        "placeholder": "サブ処理",
+    },
+    "database": {
+        "label": "データ",
+        "w": 130,
+        "h": 84,
+        "fill": "#E5F5F6",
+        "stroke": "#3C93A0",
+        "placeholder": "データ",
+    },
+    "document": {
+        "label": "書類",
+        "w": 150,
+        "h": 76,
+        "fill": "#FEF6E0",
+        "stroke": "#C0A02B",
+        "placeholder": "書類",
+    },
+    "preparation": {
+        "label": "準備",
+        "w": 170,
+        "h": 66,
+        "fill": "#FBEAF0",
+        "stroke": "#C0567E",
+        "placeholder": "準備",
+    },
+    "manual": {
+        "label": "手操作入力",
+        "w": 160,
+        "h": 66,
+        "fill": "#EDEFF2",
+        "stroke": "#6C7A8C",
+        "placeholder": "手入力",
+    },
+    "connector": {
+        "label": "結合子",
+        "w": 60,
+        "h": 60,
+        "fill": "#F0F0F0",
+        "stroke": "#7A7A7A",
+        "placeholder": "A",
+    },
 }
 
 # Order used to lay out the palette / toolbar.
-NODE_TYPE_ORDER = ["terminal", "process", "decision", "io"]
+NODE_TYPE_ORDER = [
+    "terminal",
+    "process",
+    "decision",
+    "io",
+    "subprocess",
+    "database",
+    "document",
+    "preparation",
+    "manual",
+    "connector",
+]
 
 # Default type used when a node is created by double-clicking empty canvas.
 DEFAULT_NODE_TYPE = "process"
@@ -68,3 +127,7 @@ DEFAULT_EDGE_STYLE = "orthogonal"
 TEXT_COLOR = "#20303F"
 EDGE_COLOR = "#5A6572"
 SELECTION_COLOR = "#2F6BE0"
+
+# Canvas chrome.
+CANVAS_BG = "#F6F8FB"
+GRID_COLOR = "#DCE3EE"

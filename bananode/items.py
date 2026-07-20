@@ -10,6 +10,7 @@ from PySide6.QtGui import (
     QBrush,
     QColor,
     QFont,
+    QFontMetricsF,
     QPainter,
     QPainterPath,
     QPainterPathStroker,
@@ -45,6 +46,27 @@ def _snap(value: float) -> float:
     return round(value / GRID_SIZE) * GRID_SIZE
 
 
+def _rounded_polyline(points: list[QPointF], radius: float) -> QPainterPath:
+    """A polyline path whose interior corners are rounded (filleted)."""
+    path = QPainterPath(points[0])
+    for i in range(1, len(points) - 1):
+        prev, corner, nxt = points[i - 1], points[i], points[i + 1]
+        v1x, v1y = corner.x() - prev.x(), corner.y() - prev.y()
+        v2x, v2y = nxt.x() - corner.x(), nxt.y() - corner.y()
+        l1 = math.hypot(v1x, v1y)
+        l2 = math.hypot(v2x, v2y)
+        r = min(radius, l1 / 2, l2 / 2)
+        if l1 < 1e-6 or l2 < 1e-6 or r < 0.5:
+            path.lineTo(corner)
+            continue
+        entry = QPointF(corner.x() - v1x / l1 * r, corner.y() - v1y / l1 * r)
+        exit_ = QPointF(corner.x() + v2x / l2 * r, corner.y() + v2y / l2 * r)
+        path.lineTo(entry)
+        path.quadTo(corner, exit_)
+    path.lineTo(points[-1])
+    return path
+
+
 class PortHandle(QGraphicsEllipseItem):
     """A small circle on a node edge; dragging from it starts a connection."""
 
@@ -52,7 +74,7 @@ class PortHandle(QGraphicsEllipseItem):
         super().__init__(-PORT_RADIUS, -PORT_RADIUS, 2 * PORT_RADIUS, 2 * PORT_RADIUS, node)
         self.node = node
         self.setBrush(QBrush(QColor("#FFFFFF")))
-        self.setPen(QPen(QColor(SELECTION_COLOR), 1.5))
+        self.setPen(QPen(QColor(SELECTION_COLOR), 1.8))
         self.setZValue(20)
         self.setVisible(False)
         self.setAcceptedMouseButtons(Qt.LeftButton)
@@ -121,6 +143,8 @@ class NodeItem(QGraphicsItem):
         self.edges: list["EdgeItem"] = []
         self._editor: _LabelEditor | None = None
         self._editing = False
+        self._hover = False
+        self._drop_highlight = False  # set while a connection drag hovers here
 
         self.setFlag(QGraphicsItem.ItemIsMovable, True)
         self.setFlag(QGraphicsItem.ItemIsSelectable, True)
@@ -165,7 +189,27 @@ class NodeItem(QGraphicsItem):
         skew = w * 0.18
         return [(skew, 0), (w, 0), (w - skew, h), (0, h)]
 
+    def _hexagon_points(self) -> list[tuple[float, float]]:
+        w, h = self.width, self.height
+        skew = w * 0.15
+        return [
+            (skew, 0),
+            (w - skew, 0),
+            (w, h / 2),
+            (w - skew, h),
+            (skew, h),
+            (0, h / 2),
+        ]
+
+    def _manual_points(self) -> list[tuple[float, float]]:
+        w, h = self.width, self.height
+        return [(0, h * 0.28), (w, 0), (w, h), (0, h)]
+
+    def _cyl_ry(self) -> float:
+        return min(self.height * 0.16, self.width * 0.25)
+
     def _shape_path(self) -> QPainterPath:
+        """The node's outline (used for hit-testing and the main stroke)."""
         w, h = self.width, self.height
         path = QPainterPath()
         if self.node_type == "terminal":
@@ -185,9 +229,72 @@ class NodeItem(QGraphicsItem):
         elif self.node_type == "io":
             path.addPolygon(QPolygonF([QPointF(x, y) for x, y in self._io_points()]))
             path.closeSubpath()
-        else:  # process
+        elif self.node_type == "preparation":
+            path.addPolygon(
+                QPolygonF([QPointF(x, y) for x, y in self._hexagon_points()])
+            )
+            path.closeSubpath()
+        elif self.node_type == "manual":
+            path.addPolygon(
+                QPolygonF([QPointF(x, y) for x, y in self._manual_points()])
+            )
+            path.closeSubpath()
+        elif self.node_type == "connector":
+            path.addEllipse(0, 0, w, h)
+        elif self.node_type == "database":
+            ry = self._cyl_ry()
+            path.moveTo(0, ry)
+            path.lineTo(0, h - ry)
+            # front (bottom) curve of the cylinder
+            path.cubicTo(0, h - ry + ry * 1.33, w, h - ry + ry * 1.33, w, h - ry)
+            path.lineTo(w, ry)
+            # back (top) curve
+            path.cubicTo(w, -ry / 3, 0, -ry / 3, 0, ry)
+            path.closeSubpath()
+        elif self.node_type == "document":
+            amp = h * 0.12
+            path.moveTo(0, 0)
+            path.lineTo(w, 0)
+            path.lineTo(w, h - amp)
+            # wavy bottom edge
+            path.cubicTo(w * 0.75, h - amp * 3.0, w * 0.25, h + amp, 0, h - amp)
+            path.closeSubpath()
+        else:  # process / subprocess
             path.addRect(0, 0, w, h)
         return path
+
+    def _decoration_paths(self) -> list[QPainterPath]:
+        """Extra strokes drawn on top of the outline (bars, top ellipse…)."""
+        w, h = self.width, self.height
+        decos: list[QPainterPath] = []
+        if self.node_type == "subprocess":
+            inset = min(12.0, w * 0.12)
+            for x in (inset, w - inset):
+                p = QPainterPath()
+                p.moveTo(x, 0)
+                p.lineTo(x, h)
+                decos.append(p)
+        elif self.node_type == "database":
+            ry = self._cyl_ry()
+            p = QPainterPath()
+            p.addEllipse(0, 0, w, 2 * ry)  # top ellipse
+            decos.append(p)
+        return decos
+
+    def _text_rect(self) -> QRectF:
+        """Inner area available for the label (kept clear of decorations)."""
+        w, h = self.width, self.height
+        if self.node_type == "database":
+            ry = self._cyl_ry()
+            return QRectF(8, 2 * ry, w - 16, h - 2 * ry - 6)
+        if self.node_type == "decision":
+            return QRectF(w * 0.18, h * 0.22, w * 0.64, h * 0.56)
+        if self.node_type == "subprocess":
+            inset = min(12.0, w * 0.12)
+            return QRectF(inset + 4, 6, w - 2 * (inset + 4), h - 12)
+        if self.node_type == "manual":
+            return QRectF(6, h * 0.32, w - 12, h * 0.62)
+        return QRectF(6, 6, w - 12, h - 12)
 
     def shape(self) -> QPainterPath:
         return self._shape_path()
@@ -197,34 +304,68 @@ class NodeItem(QGraphicsItem):
         painter.setRenderHint(QPainter.Antialiasing, True)
         path = self._shape_path()
 
+        # Soft two-layer drop shadow (cheap; no QGraphicsEffect involved).
+        painter.save()
+        painter.setPen(Qt.NoPen)
+        painter.translate(0, 1.4)
+        painter.fillPath(path, QColor(24, 39, 63, 18))
+        painter.translate(0, 1.6)
+        painter.fillPath(path, QColor(24, 39, 63, 10))
+        painter.restore()
+
+        # Selection / connection-target halo behind the outline.
+        highlighted = self.isSelected() or self._drop_highlight
+        if highlighted:
+            glow = QColor(SELECTION_COLOR)
+            glow.setAlpha(46)
+            glow_pen = QPen(glow, 9)
+            glow_pen.setJoinStyle(Qt.RoundJoin)
+            painter.setPen(glow_pen)
+            painter.setBrush(Qt.NoBrush)
+            painter.drawPath(path)
+
         painter.setBrush(QBrush(QColor(meta["fill"])))
-        if self.isSelected():
-            painter.setPen(QPen(QColor(SELECTION_COLOR), 2.5))
+        if highlighted:
+            painter.setPen(QPen(QColor(SELECTION_COLOR), 2.2))
+        elif self._hover:
+            painter.setPen(QPen(QColor(meta["stroke"]).darker(115), 2.4))
         else:
             painter.setPen(QPen(QColor(meta["stroke"]), 2.0))
         painter.drawPath(path)
+
+        # Shape-specific decorations (subprocess bars, cylinder top, …).
+        decorations = self._decoration_paths()
+        if decorations:
+            deco_color = SELECTION_COLOR if highlighted else meta["stroke"]
+            painter.setPen(QPen(QColor(deco_color), 1.6))
+            painter.setBrush(Qt.NoBrush)
+            for deco in decorations:
+                painter.drawPath(deco)
 
         if not self._editing:
             painter.setPen(QPen(QColor(TEXT_COLOR)))
             font = QFont()
             font.setPointSize(10)
             painter.setFont(font)
-            text_rect = QRectF(6, 6, self.width - 12, self.height - 12)
             painter.drawText(
-                text_rect,
+                self._text_rect(),
                 int(Qt.AlignCenter | Qt.TextWordWrap),
                 self.text,
             )
 
     # -- interaction --------------------------------------------------------
     def hoverEnterEvent(self, event):
+        self._hover = True
         self.set_ports_visible(True)
+        self.update()
         super().hoverEnterEvent(event)
 
     def hoverLeaveEvent(self, event):
+        self._hover = False
         scene = self.scene()
         if scene is None or not scene.is_connecting():
             self.set_ports_visible(False)
+        self.update()
         super().hoverLeaveEvent(event)
 
     def set_ports_visible(self, visible: bool):
@@ -260,20 +401,28 @@ class NodeItem(QGraphicsItem):
         elif chosen.data():
             self.change_type(chosen.data())
 
-    def edit_label(self):
-        """Start on-canvas (inline) editing of this node's label."""
+    def edit_label(self, initial: str | None = None):
+        """Start on-canvas (inline) editing of this node's label.
+
+        If ``initial`` is given, editing starts with that text and the cursor
+        placed at the end (used when the user just starts typing on a node).
+        Otherwise the current label is shown fully selected.
+        """
         if self._editing:
             return
         self._editing = True
         self._editor = _LabelEditor(self)
-        self._editor.setPlainText(self.text)
+        self._editor.setPlainText(initial if initial is not None else self.text)
         self._editor.setTextWidth(self.width - 8)
         self._position_editor()
         if self.scene():
             self.scene()._editing_node = self
         self.update()
         cursor = self._editor.textCursor()
-        cursor.select(QTextCursor.Document)
+        if initial is not None:
+            cursor.movePosition(QTextCursor.End)
+        else:
+            cursor.select(QTextCursor.Document)
         self._editor.setTextCursor(cursor)
         self._editor.setFocus()
 
@@ -390,7 +539,14 @@ class NodeItem(QGraphicsItem):
             t = 1.0 / (abs(dx) / hw + abs(dy) / hh)
         elif self.node_type == "io":
             t = self._polygon_ray_t(self._io_points(), dx, dy)
-        else:
+        elif self.node_type == "preparation":
+            t = self._polygon_ray_t(self._hexagon_points(), dx, dy)
+        elif self.node_type == "manual":
+            t = self._polygon_ray_t(self._manual_points(), dx, dy)
+        elif self.node_type == "connector":
+            hw, hh = self.width / 2, self.height / 2
+            t = 1.0 / math.hypot(dx / hw, dy / hh)
+        else:  # process / subprocess / terminal / database / document
             t = self._rect_ray_t(dx, dy)
         return QPointF(center.x() + dx * t, center.y() + dy * t)
 
@@ -427,13 +583,41 @@ class EdgeItem(QGraphicsItem):
         self.style = style if style in EDGE_STYLES else DEFAULT_EDGE_STYLE
         self.setZValue(-1)
         self.setFlag(QGraphicsItem.ItemIsSelectable, True)
+        self.setAcceptHoverEvents(True)
         source.edges.append(self)
         dest.edges.append(self)
         self._path = QPainterPath()
         self._tip = QPointF()
         self._tip_angle = 0.0
         self._mid = QPointF()
+        self._hover = False
+        self._label_ext = 0.0
+        self._update_label_ext()
         self.adjust()
+
+    @staticmethod
+    def _label_font() -> QFont:
+        font = QFont()
+        font.setPointSize(9)
+        return font
+
+    def _update_label_ext(self):
+        """Half-width of the label pill; keeps boundingRect large enough."""
+        if not self.label:
+            self._label_ext = 0.0
+            return
+        fm = QFontMetricsF(self._label_font())
+        self._label_ext = fm.horizontalAdvance(self.label) / 2 + 12
+
+    def hoverEnterEvent(self, event):
+        self._hover = True
+        self.update()
+        super().hoverEnterEvent(event)
+
+    def hoverLeaveEvent(self, event):
+        self._hover = False
+        self.update()
+        super().hoverLeaveEvent(event)
 
     def detach(self):
         for node in (self.source, self.dest):
@@ -490,9 +674,12 @@ class EdgeItem(QGraphicsItem):
             path.cubicTo(c1, c2, p2)
             prev = c2
         else:
-            for pt in interior:
-                path.lineTo(pt)
-            path.lineTo(p2)
+            pts = [p1, *interior, p2]
+            if len(pts) > 2:
+                # Rounded elbows keep the orthogonal look but read smoother.
+                path = _rounded_polyline(pts, 9.0)
+            else:
+                path.lineTo(p2)
             prev = interior[-1] if interior else p1
         self._path = path
         self._tip = p2
@@ -500,7 +687,7 @@ class EdgeItem(QGraphicsItem):
         self._mid = path.pointAtPercent(0.5) if path.length() > 0 else p1
 
     def boundingRect(self) -> QRectF:
-        extra = ARROW_SIZE + 4
+        extra = ARROW_SIZE + 4 + self._label_ext
         return self._path.boundingRect().adjusted(-extra, -extra, extra, extra)
 
     def shape(self) -> QPainterPath:
@@ -512,8 +699,27 @@ class EdgeItem(QGraphicsItem):
         if self._path.length() == 0:
             return
         painter.setRenderHint(QPainter.Antialiasing, True)
-        color = QColor(SELECTION_COLOR) if self.isSelected() else QColor(EDGE_COLOR)
-        painter.setPen(QPen(color, 2.0))
+        if self.isSelected():
+            color = QColor(SELECTION_COLOR)
+        elif self._hover:
+            color = QColor("#4C7FE6")
+        else:
+            color = QColor(EDGE_COLOR)
+
+        # Selection glow under the line itself.
+        if self.isSelected():
+            glow = QColor(SELECTION_COLOR)
+            glow.setAlpha(40)
+            glow_pen = QPen(glow, 7)
+            glow_pen.setCapStyle(Qt.RoundCap)
+            painter.setPen(glow_pen)
+            painter.setBrush(Qt.NoBrush)
+            painter.drawPath(self._path)
+
+        pen = QPen(color, 2.4 if (self.isSelected() or self._hover) else 2.0)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        painter.setPen(pen)
         painter.setBrush(Qt.NoBrush)
         painter.drawPath(self._path)
 
@@ -528,14 +734,25 @@ class EdgeItem(QGraphicsItem):
             -math.sin(angle + math.pi / 7) * ARROW_SIZE,
         )
         painter.setBrush(QBrush(color))
+        painter.setPen(Qt.NoPen)
         painter.drawPolygon(QPolygonF([tip, a1, a2]))
 
+        # Label in a small pill so it stays readable on top of the line.
         if self.label:
-            painter.setPen(QPen(QColor(TEXT_COLOR)))
-            font = QFont()
-            font.setPointSize(9)
+            font = self._label_font()
+            fm = QFontMetricsF(font)
+            tw = fm.horizontalAdvance(self.label)
+            th = fm.height()
+            text_rect = QRectF(
+                self._mid.x() - tw / 2, self._mid.y() - th / 2, tw, th
+            )
+            bg = text_rect.adjusted(-7, -3, 7, 3)
+            painter.setPen(QPen(QColor("#D5DCE6"), 1.0))
+            painter.setBrush(QColor(255, 255, 255, 242))
+            painter.drawRoundedRect(bg, bg.height() / 2, bg.height() / 2)
+            painter.setPen(QPen(QColor("#3D4A5D")))
             painter.setFont(font)
-            painter.drawText(self._mid + QPointF(6, -4), self.label)
+            painter.drawText(text_rect, Qt.AlignCenter, self.label)
 
     def set_style(self, style: str):
         if style not in EDGE_STYLES or style == self.style:
@@ -583,7 +800,9 @@ class EdgeItem(QGraphicsItem):
             parent, "矢印ラベル", "ラベル (例: Yes / No):", text=self.label
         )
         if ok:
+            self.prepareGeometryChange()
             self.label = text
+            self._update_label_ext()
             self.update()
             if self.scene():
                 self.scene().mark_changed()

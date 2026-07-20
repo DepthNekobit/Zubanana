@@ -1,10 +1,14 @@
-"""The canvas view: pan, zoom and keyboard shortcuts."""
+"""The canvas view: pan, zoom, grid backdrop and keyboard shortcuts."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QPainter
+import math
+
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QGraphicsView
+
+from .constants import GRID_COLOR, GRID_SIZE
 
 ZOOM_STEP = 1.15
 MIN_SCALE = 0.2
@@ -12,6 +16,8 @@ MAX_SCALE = 4.0
 
 
 class FlowView(QGraphicsView):
+    zoomChanged = Signal(float)
+
     def __init__(self, scene, parent=None):
         super().__init__(scene, parent)
         self.setRenderHint(QPainter.Antialiasing, True)
@@ -20,18 +26,70 @@ class FlowView(QGraphicsView):
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
         self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
         self.setMouseTracking(True)
+        self.setCacheMode(QGraphicsView.CacheBackground)
         self._panning = False
         self._pan_last = QPoint()
         self._scale = 1.0
 
+    # -- canvas decor -------------------------------------------------------
+    def drawBackground(self, painter: QPainter, rect: QRectF):
+        super().drawBackground(painter, rect)
+        # Dot grid that matches the snapping step; thins out when zoomed out.
+        step = GRID_SIZE
+        scale = self.transform().m11()
+        if scale <= 0:
+            return
+        while step * scale < 13:
+            step *= 2
+        pen = QPen(QColor(GRID_COLOR))
+        pen.setCosmetic(True)
+        pen.setWidth(2)
+        painter.setPen(pen)
+        x0 = math.floor(rect.left() / step) * step
+        y0 = math.floor(rect.top() / step) * step
+        points = []
+        y = y0
+        while y <= rect.bottom():
+            x = x0
+            while x <= rect.right():
+                points.append(QPointF(x, y))
+                x += step
+            y += step
+        if points:
+            painter.drawPoints(QPolygonF(points))
+
+    def drawForeground(self, painter: QPainter, rect: QRectF):
+        super().drawForeground(painter, rect)
+        scene = self.scene()
+        if scene is None or not hasattr(scene, "nodes") or scene.nodes():
+            return
+        # Empty canvas: show a gentle getting-started hint.
+        painter.save()
+        painter.resetTransform()
+        vp = self.viewport().rect()
+        cx, cy = vp.width() / 2, vp.height() / 2
+        title_font = QFont()
+        title_font.setPointSize(14)
+        painter.setFont(title_font)
+        painter.setPen(QColor("#9AA5B5"))
+        painter.drawText(
+            QRectF(0, cy - 44, vp.width(), 30), Qt.AlignCenter,
+            "ダブルクリックしてノードを作成",
+        )
+        sub_font = QFont()
+        sub_font.setPointSize(10)
+        painter.setFont(sub_font)
+        painter.setPen(QColor("#B4BDCA"))
+        painter.drawText(
+            QRectF(0, cy - 6, vp.width(), 24), Qt.AlignCenter,
+            "端の ○ をドラッグして接続 ／ ホイールでズーム ／ 左のパレットで図形を選択",
+        )
+        painter.restore()
+
     # -- zoom ---------------------------------------------------------------
     def wheelEvent(self, event):
         factor = ZOOM_STEP if event.angleDelta().y() > 0 else 1 / ZOOM_STEP
-        new_scale = self._scale * factor
-        if new_scale < MIN_SCALE or new_scale > MAX_SCALE:
-            return
-        self._scale = new_scale
-        self.scale(factor, factor)
+        self._apply_zoom(factor)
 
     def zoom_in(self):
         self._apply_zoom(ZOOM_STEP)
@@ -40,15 +98,35 @@ class FlowView(QGraphicsView):
         self._apply_zoom(1 / ZOOM_STEP)
 
     def _apply_zoom(self, factor):
-        new_scale = self._scale * factor
-        if new_scale < MIN_SCALE or new_scale > MAX_SCALE:
+        # Clamp instead of rejecting so zooming never gets "stuck".
+        new_scale = max(MIN_SCALE, min(MAX_SCALE, self._scale * factor))
+        factor = new_scale / self._scale
+        if abs(factor - 1.0) < 1e-9:
             return
         self._scale = new_scale
         self.scale(factor, factor)
+        self.zoomChanged.emit(self._scale)
 
     def reset_zoom(self):
         self.resetTransform()
         self._scale = 1.0
+        self.zoomChanged.emit(self._scale)
+
+    def fit_all(self):
+        """Fit the whole diagram in the viewport (全体を表示)."""
+        scene = self.scene()
+        if scene is None:
+            return
+        rect = scene.itemsBoundingRect()
+        if rect.isNull():
+            return
+        self.fitInView(rect.adjusted(-60, -60, 60, 60), Qt.KeepAspectRatio)
+        m = self.transform().m11()
+        target = max(MIN_SCALE, min(1.0, m))
+        if abs(target - m) > 1e-9:
+            self.scale(target / m, target / m)
+        self._scale = self.transform().m11()
+        self.zoomChanged.emit(self._scale)
 
     # -- pan ----------------------------------------------------------------
     def mousePressEvent(self, event):
@@ -135,4 +213,30 @@ class FlowView(QGraphicsView):
             scene.clearSelection()
             event.accept()
             return
+        # F2 or Enter edits the label of the single selected node.
+        if key in (Qt.Key_F2, Qt.Key_Return, Qt.Key_Enter):
+            node = self._single_selected_node(scene)
+            if node is not None:
+                node.edit_label()
+                event.accept()
+                return
+        # Start typing on a selected node to replace its label immediately.
+        text = event.text()
+        if text and text.isprintable() and not mods & (
+            Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier
+        ):
+            node = self._single_selected_node(scene)
+            if node is not None:
+                node.edit_label(initial=text)
+                event.accept()
+                return
         super().keyPressEvent(event)
+
+    @staticmethod
+    def _single_selected_node(scene):
+        from .items import NodeItem
+
+        if scene is None:
+            return None
+        nodes = [it for it in scene.selectedItems() if isinstance(it, NodeItem)]
+        return nodes[0] if len(nodes) == 1 else None

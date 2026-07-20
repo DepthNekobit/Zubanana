@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence
 from PySide6.QtWidgets import (
     QFileDialog,
+    QLabel,
     QMainWindow,
     QMessageBox,
     QToolBar,
@@ -23,6 +24,7 @@ from .constants import (
     PROJECT_EXTENSION,
 )
 from .scene import FlowScene
+from .theme import edge_style_icon, node_type_icon
 from .view import FlowView
 
 PROJECT_FILTER = f"Bananode プロジェクト (*.{PROJECT_EXTENSION})"
@@ -38,6 +40,7 @@ class MainWindow(QMainWindow):
 
         self._build_menu()
         self._build_toolbar()
+        self._build_statusbar()
         self.resize(1100, 760)
         self._update_title()
 
@@ -77,13 +80,17 @@ class MainWindow(QMainWindow):
         self._add_action(view_menu, "拡大", self.view.zoom_in, QKeySequence.ZoomIn)
         self._add_action(view_menu, "縮小", self.view.zoom_out, QKeySequence.ZoomOut)
         self._add_action(view_menu, "等倍に戻す", self.view.reset_zoom, "Ctrl+0")
+        view_menu.addSeparator()
+        self._add_action(view_menu, "全体を表示", self.view.fit_all, "Ctrl+1")
 
         help_menu = bar.addMenu("ヘルプ")
-        self._add_action(help_menu, "使い方", self._show_help)
+        self._add_action(help_menu, "使い方", self._show_help, QKeySequence.HelpContents)
 
     def _build_toolbar(self):
         toolbar = QToolBar("ノード")
         toolbar.setMovable(False)
+        toolbar.setIconSize(QSize(32, 22))
+        toolbar.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.addToolBar(Qt.LeftToolBarArea, toolbar)
 
         toolbar.addWidget(self._toolbar_label("図形"))
@@ -91,10 +98,11 @@ class MainWindow(QMainWindow):
         self._type_group.setExclusive(True)
         for node_type in NODE_TYPE_ORDER:
             meta = NODE_TYPES[node_type]
-            act = QAction(meta["label"], self)
+            act = QAction(node_type_icon(node_type), meta["label"], self)
             act.setCheckable(True)
             act.setData(node_type)
             act.setChecked(node_type == self.scene.default_type())
+            act.setToolTip(f"新しいノードの図形: {meta['label']}")
             act.triggered.connect(
                 lambda checked, t=node_type: self.scene.set_default_type(t)
             )
@@ -106,21 +114,40 @@ class MainWindow(QMainWindow):
         self._style_group = QActionGroup(self)
         self._style_group.setExclusive(True)
         for style in EDGE_STYLE_ORDER:
-            act = QAction(EDGE_STYLES[style], self)
+            act = QAction(edge_style_icon(style), EDGE_STYLES[style], self)
             act.setCheckable(True)
             act.setData(style)
             act.setChecked(style == self.scene.default_edge_style())
+            act.setToolTip(f"新しい矢印の線: {EDGE_STYLES[style]}")
             act.triggered.connect(
                 lambda checked, s=style: self.scene.set_default_edge_style(s)
             )
             self._style_group.addAction(act)
             toolbar.addAction(act)
 
-    def _toolbar_label(self, text: str) -> QWidget:
-        from PySide6.QtWidgets import QLabel
+    def _build_statusbar(self):
+        sb = self.statusBar()
+        sb.setSizeGripEnabled(False)
+        hint = QLabel(
+            "ダブルクリック: ノード追加 ／ 端の○をドラッグ: 接続 ／ 選択して入力: ラベル編集"
+        )
+        hint.setStyleSheet("color:#7C8698; font-size:11px;")
+        sb.addWidget(hint)
+        self._zoom_label = QLabel("100%")
+        self._zoom_label.setStyleSheet(
+            "color:#66707A; font-size:11px; padding-right:6px;"
+        )
+        sb.addPermanentWidget(self._zoom_label)
+        self.view.zoomChanged.connect(self._set_zoom_text)
 
+    def _set_zoom_text(self, scale: float):
+        self._zoom_label.setText(f"{round(scale * 100)}%")
+
+    def _toolbar_label(self, text: str) -> QWidget:
         label = QLabel(f" {text} ")
-        label.setStyleSheet("color:#66707A; font-size:11px;")
+        label.setStyleSheet(
+            "color:#8A94A6; font-size:11px; font-weight:600; padding:4px 4px 2px 2px;"
+        )
         return label
 
     def _add_action(self, menu, text, slot, shortcut=None):
@@ -236,6 +263,7 @@ class MainWindow(QMainWindow):
             "・ノードにマウスを乗せて端の○からドラッグ: 矢印で接続\n"
             "  （空白で離すと新しいノードを作って自動接続）\n"
             "・ノードをダブルクリック: その場でラベルを編集（Enterで確定 / Escで取消）\n"
+            "・ノードを選択して F2 / Enter、または文字を打つ: すぐにラベルを入力\n"
             "・矢印をダブルクリック: ラベル（Yes/No など）を編集\n"
             "・矢印を右クリック: 線のスタイル（カクカク/直線/曲線）を変更\n"
             "・右クリック: 種類変更 / 削除\n"
@@ -244,7 +272,8 @@ class MainWindow(QMainWindow):
             "・Ctrl+C コピー / Ctrl+V 貼り付け / Ctrl+D 複製\n"
             "・「編集 → 自動整列」で上から下へ自動レイアウト\n"
             "・左パレット「線」: 新しい矢印の既定スタイル（初期はカクカク）\n"
-            "・空白ドラッグ/中ボタン: 画面移動、ホイール: 拡大縮小",
+            "・空白ドラッグ/中ボタン: 画面移動、ホイール: 拡大縮小\n"
+            "・Ctrl+1 全体を表示 / Ctrl+0 等倍に戻す",
         )
 
     def closeEvent(self, event):

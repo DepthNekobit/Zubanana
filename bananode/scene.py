@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor, QPen, QTransform
 from PySide6.QtWidgets import QGraphicsLineItem, QGraphicsScene
 
 from .constants import (
+    CANVAS_BG,
     DEFAULT_EDGE_STYLE,
     DEFAULT_NODE_TYPE,
     GRID_SIZE,
@@ -25,11 +26,12 @@ class FlowScene(QGraphicsScene):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setSceneRect(-4000, -4000, 8000, 8000)
-        self.setBackgroundBrush(QColor("#FAFBFC"))
+        self.setBackgroundBrush(QColor(CANVAS_BG))
         self._default_type = DEFAULT_NODE_TYPE
         self._default_edge_style = DEFAULT_EDGE_STYLE
         self._connect_source: NodeItem | None = None
         self._temp_edge: QGraphicsLineItem | None = None
+        self._drop_target: NodeItem | None = None
         self._editing_node: NodeItem | None = None
         self._clipboard: dict | None = None
         self._dirty = False
@@ -136,6 +138,7 @@ class FlowScene(QGraphicsScene):
     def begin_connection(self, node: NodeItem, scene_pos: QPointF):
         self._connect_source = node
         pen = QPen(QColor(SELECTION_COLOR), 2.0, Qt.DashLine)
+        pen.setCapStyle(Qt.RoundCap)
         self._temp_edge = QGraphicsLineItem()
         self._temp_edge.setPen(pen)
         self._temp_edge.setZValue(50)
@@ -145,8 +148,22 @@ class FlowScene(QGraphicsScene):
     def update_connection(self, scene_pos: QPointF):
         if self._temp_edge and self._connect_source:
             self._temp_edge.setLine(QLineF(self._connect_source.center_scene(), scene_pos))
+            # Highlight the node the connection would attach to on release.
+            target = self._node_at(scene_pos, exclude=self._connect_source)
+            if target is not self._drop_target:
+                self._set_drop_target(target)
+
+    def _set_drop_target(self, target: NodeItem | None):
+        if self._drop_target is not None:
+            self._drop_target._drop_highlight = False
+            self._drop_target.update()
+        self._drop_target = target
+        if target is not None:
+            target._drop_highlight = True
+            target.update()
 
     def finish_connection(self, scene_pos: QPointF):
+        self._set_drop_target(None)
         source = self._connect_source
         temp = self._temp_edge
         self._connect_source = None
@@ -209,6 +226,7 @@ class FlowScene(QGraphicsScene):
         self._connect_source = None
         self._temp_edge = None
         self._editing_node = None
+        self._drop_target = None
 
     def load_dict(self, data: dict):
         self.clear_all()
