@@ -4,18 +4,21 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QAction, QActionGroup, QKeySequence
+from PySide6.QtCore import QEvent, QMimeData, QObject, QPoint, QSize, Qt
+from PySide6.QtGui import QAction, QActionGroup, QDrag, QKeySequence
 from PySide6.QtWidgets import (
+    QApplication,
     QFileDialog,
+    QGridLayout,
     QLabel,
     QMainWindow,
     QMessageBox,
     QToolBar,
+    QToolButton,
     QWidget,
 )
 
-from . import __app_name__, __version__, io
+from . import __app_name__, __version__, colors, io
 from .constants import (
     EDGE_STYLES,
     EDGE_STYLE_ORDER,
@@ -24,10 +27,61 @@ from .constants import (
     PROJECT_EXTENSION,
 )
 from .scene import FlowScene
-from .theme import edge_style_icon, node_type_icon
-from .view import FlowView
+from .theme import (
+    apply_theme,
+    edge_style_icon,
+    node_drag_pixmap,
+    node_type_icon,
+    save_dark_mode,
+)
+from .view import NODE_MIME, FlowView
 
 PROJECT_FILTER = f"Bananode プロジェクト (*.{PROJECT_EXTENSION})"
+
+
+class _ShapeDrag(QObject):
+    """Lets a palette button be dragged onto the canvas to place its shape.
+
+    A plain click still works as before and only picks the shape.
+    """
+
+    def __init__(self, button, node_type: str, view: FlowView):
+        super().__init__(button)
+        self._button = button
+        self._node_type = node_type
+        self._view = view
+        self._pressed_at = None
+        button.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        if kind == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+            self._pressed_at = event.position().toPoint()
+        elif kind == QEvent.MouseButtonRelease:
+            self._pressed_at = None
+        elif kind == QEvent.MouseMove and self._pressed_at is not None:
+            moved = event.position().toPoint() - self._pressed_at
+            if moved.manhattanLength() >= QApplication.startDragDistance():
+                self._pressed_at = None
+                self._button.setDown(False)  # the drag swallows the release
+                self._start()
+                return True
+        return False
+
+    def _start(self):
+        data = QMimeData()
+        data.setData(NODE_MIME, self._node_type.encode())
+        pixmap = node_drag_pixmap(
+            self._node_type,
+            self._view.transform().m11(),
+            self._view.devicePixelRatioF(),
+        )
+        drag = QDrag(self._button)
+        drag.setMimeData(data)
+        drag.setPixmap(pixmap)
+        size = pixmap.deviceIndependentSize()
+        drag.setHotSpot(QPoint(round(size.width() / 2), round(size.height() / 2)))
+        drag.exec(Qt.CopyAction)
 
 
 class MainWindow(QMainWindow):
@@ -82,6 +136,12 @@ class MainWindow(QMainWindow):
         self._add_action(view_menu, "等倍に戻す", self.view.reset_zoom, "Ctrl+0")
         view_menu.addSeparator()
         self._add_action(view_menu, "全体を表示", self.view.fit_all, "Ctrl+1")
+        view_menu.addSeparator()
+        self._dark_action = QAction("ダークモード", self)
+        self._dark_action.setCheckable(True)
+        self._dark_action.setChecked(colors.current().dark)
+        self._dark_action.toggled.connect(self.set_dark_mode)
+        view_menu.addAction(self._dark_action)
 
         help_menu = bar.addMenu("ヘルプ")
         self._add_action(help_menu, "使い方", self._show_help, QKeySequence.HelpContents)
@@ -89,8 +149,6 @@ class MainWindow(QMainWindow):
     def _build_toolbar(self):
         toolbar = QToolBar("ノード")
         toolbar.setMovable(False)
-        toolbar.setIconSize(QSize(32, 22))
-        toolbar.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.addToolBar(Qt.LeftToolBarArea, toolbar)
 
         toolbar.addWidget(self._toolbar_label("図形"))
@@ -102,12 +160,18 @@ class MainWindow(QMainWindow):
             act.setCheckable(True)
             act.setData(node_type)
             act.setChecked(node_type == self.scene.default_type())
-            act.setToolTip(f"新しいノードの図形: {meta['label']}")
+            act.setToolTip(
+                f"{meta['label']}: キャンバスへドラッグして配置\n"
+                "（クリックで選び、空白をダブルクリックしても追加できます）"
+            )
             act.triggered.connect(
                 lambda checked, t=node_type: self.scene.set_default_type(t)
             )
             self._type_group.addAction(act)
-            toolbar.addAction(act)
+        shapes = self._button_grid(self._type_group.actions(), columns=2)
+        for button in shapes.findChildren(QToolButton):
+            _ShapeDrag(button, button.defaultAction().data(), self.view)
+        toolbar.addWidget(shapes)
 
         toolbar.addSeparator()
         toolbar.addWidget(self._toolbar_label("線"))
@@ -123,20 +187,36 @@ class MainWindow(QMainWindow):
                 lambda checked, s=style: self.scene.set_default_edge_style(s)
             )
             self._style_group.addAction(act)
-            toolbar.addAction(act)
+        toolbar.addWidget(self._button_grid(self._style_group.actions(), columns=3))
+
+    @staticmethod
+    def _button_grid(actions, columns: int) -> QWidget:
+        """Palette buttons (icon above name) in rows of ``columns``."""
+        panel = QWidget()
+        panel.setObjectName("palettePanel")
+        grid = QGridLayout(panel)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(2)
+        for i, act in enumerate(actions):
+            button = QToolButton()
+            button.setDefaultAction(act)
+            button.setIconSize(QSize(32, 22))
+            button.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+            button.setFixedWidth(168 // columns)
+            grid.addWidget(button, i // columns, i % columns)
+        return panel
 
     def _build_statusbar(self):
         sb = self.statusBar()
         sb.setSizeGripEnabled(False)
         hint = QLabel(
-            "ダブルクリック: ノード追加 ／ 端の○をドラッグ: 接続 ／ 選択して入力: ラベル編集"
+            "図形をドラッグ / ダブルクリック: ノード追加 ／ 端の○をドラッグ: 接続 ／ "
+            "選択して入力: ラベル編集 ／ 矢印を選択: 線の位置を調整"
         )
-        hint.setStyleSheet("color:#7C8698; font-size:11px;")
+        hint.setObjectName("statusHint")
         sb.addWidget(hint)
         self._zoom_label = QLabel("100%")
-        self._zoom_label.setStyleSheet(
-            "color:#66707A; font-size:11px; padding-right:6px;"
-        )
+        self._zoom_label.setObjectName("statusZoom")
         sb.addPermanentWidget(self._zoom_label)
         self.view.zoomChanged.connect(self._set_zoom_text)
 
@@ -145,10 +225,18 @@ class MainWindow(QMainWindow):
 
     def _toolbar_label(self, text: str) -> QWidget:
         label = QLabel(f" {text} ")
-        label.setStyleSheet(
-            "color:#8A94A6; font-size:11px; font-weight:600; padding:4px 4px 2px 2px;"
-        )
+        label.setObjectName("paletteTitle")
         return label
+
+    def set_dark_mode(self, dark: bool):
+        self.scene.finish_active_edit()
+        apply_theme(QApplication.instance(), dark)
+        for act in self._type_group.actions():
+            act.setIcon(node_type_icon(act.data()))
+        for act in self._style_group.actions():
+            act.setIcon(edge_style_icon(act.data()))
+        self.view.refresh_colors()
+        save_dark_mode(dark)
 
     def _add_action(self, menu, text, slot, shortcut=None):
         act = QAction(text, self)
@@ -259,13 +347,17 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             "使い方",
-            "・空白をダブルクリック: ノードを作成（その場で文字入力）\n"
+            "・左の図形をキャンバスへドラッグ: その場所にノードを作成\n"
+            "・空白をダブルクリック: 選んでいる図形でノードを作成（その場で文字入力）\n"
             "・ノードにマウスを乗せて端の○からドラッグ: 矢印で接続\n"
             "  （空白で離すと新しいノードを作って自動接続）\n"
             "・ノードをダブルクリック: その場でラベルを編集（Enterで確定 / Escで取消）\n"
             "・ノードを選択して F2 / Enter、または文字を打つ: すぐにラベルを入力\n"
             "・矢印をダブルクリック: ラベル（Yes/No など）を編集\n"
-            "・矢印を右クリック: 線のスタイル（カクカク/直線/曲線）を変更\n"
+            "・矢印をクリックして選択: 両端の●をドラッグでつなぐ位置（上下左右）を変更、\n"
+            "  途中の■をドラッグで線をずらす\n"
+            "・矢印を右クリック: 線のスタイル（カクカク/直線/曲線）やつなぐ位置を変更、\n"
+            "  「線の位置を自動に戻す」\n"
             "・右クリック: 種類変更 / 削除\n"
             "・ドラッグで移動、Delete で削除\n"
             "・Ctrl+Z 元に戻す / Ctrl+Y やり直し\n"
@@ -273,7 +365,8 @@ class MainWindow(QMainWindow):
             "・「編集 → 自動整列」で上から下へ自動レイアウト\n"
             "・左パレット「線」: 新しい矢印の既定スタイル（初期はカクカク）\n"
             "・空白ドラッグ/中ボタン: 画面移動、ホイール: 拡大縮小\n"
-            "・Ctrl+1 全体を表示 / Ctrl+0 等倍に戻す",
+            "・Ctrl+1 全体を表示 / Ctrl+0 等倍に戻す\n"
+            "・「表示 → ダークモード」で暗い配色に切り替え（書き出す画像は明るい配色のまま）",
         )
 
     def closeEvent(self, event):

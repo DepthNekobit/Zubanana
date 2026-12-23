@@ -4,17 +4,16 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
-from PySide6.QtCore import QPointF, Qt, QLineF
-from PySide6.QtGui import QColor, QPen, QTransform
+from PySide6.QtCore import QPointF, QRectF, Qt, QLineF
+from PySide6.QtGui import QColor, QPainter, QPen, QTransform
 from PySide6.QtWidgets import QGraphicsLineItem, QGraphicsScene
 
+from . import colors
 from .constants import (
-    CANVAS_BG,
     DEFAULT_EDGE_STYLE,
     DEFAULT_NODE_TYPE,
     GRID_SIZE,
     PROJECT_VERSION,
-    SELECTION_COLOR,
 )
 from .graph import layers, loop_groups
 from .history import History
@@ -29,7 +28,6 @@ class FlowScene(QGraphicsScene):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setSceneRect(-4000, -4000, 8000, 8000)
-        self.setBackgroundBrush(QColor(CANVAS_BG))
         self._default_type = DEFAULT_NODE_TYPE
         self._default_edge_style = DEFAULT_EDGE_STYLE
         self._connect_source: NodeItem | None = None
@@ -38,10 +36,13 @@ class FlowScene(QGraphicsScene):
         self._editing_node: NodeItem | None = None
         self._clipboard: dict | None = None
         self._dirty = False
-        self._loop_edges: list[EdgeItem] = []
+        self._watching: list[EdgeItem] = []
         self._routing_paused = False
         self.history = History(self)
         self.selectionChanged.connect(self.sync_input_focus)
+
+    def drawBackground(self, painter: QPainter, rect: QRectF):
+        painter.fillRect(rect, QColor(colors.current().canvas))
 
     # -- state --------------------------------------------------------------
     def set_default_type(self, node_type: str):
@@ -111,7 +112,7 @@ class FlowScene(QGraphicsScene):
             pos = scene_pos
         node.setPos(pos)
         self.addItem(node)
-        self.reroute_loops()
+        self.reroute()
         self.mark_changed()
         return node
 
@@ -129,7 +130,7 @@ class FlowScene(QGraphicsScene):
                 return edge  # avoid duplicate arrows
         edge = EdgeItem(source, dest, label, style or self._default_edge_style)
         self.addItem(edge)
-        self._refresh_loops()
+        self.refresh_routing()
         self.mark_changed()
         return edge
 
@@ -137,13 +138,13 @@ class FlowScene(QGraphicsScene):
         for edge in list(node.edges):
             self.remove_edge(edge)
         self.removeItem(node)
-        self.reroute_loops()
+        self.reroute()
         self.mark_changed()
 
     def remove_edge(self, edge: EdgeItem):
         edge.detach()
         self.removeItem(edge)
-        self._refresh_loops()
+        self.refresh_routing()
         self.mark_changed()
 
     def delete_selected(self):
@@ -159,29 +160,30 @@ class FlowScene(QGraphicsScene):
         if removed:
             self.commit_history()
 
-    # -- loops --------------------------------------------------------------
-    def _refresh_loops(self):
-        """Work out which arrows are part of a loop, after arrows changed."""
+    # -- routing ------------------------------------------------------------
+    def refresh_routing(self):
+        """Work out which arrows have to watch other nodes, after arrows changed."""
         if self._routing_paused:
             return
         edges = self.edges()
         links = [(e.source.id, e.dest.id) for e in edges]
         group = loop_groups(sorted(n.id for n in self.nodes()), links)
-        previous = self._loop_edges
-        self._loop_edges = []
+        previous = set(self._watching)
+        self._watching = []
         for edge in edges:
             edge.in_loop = group[edge.source.id] == group[edge.dest.id]
-            if edge.in_loop:
-                self._loop_edges.append(edge)
+            if edge.avoids_nodes():
+                self._watching.append(edge)
             elif edge in previous:
-                edge.adjust()  # no longer a loop: back to the normal route
-        self.reroute_loops()
+                edge.adjust()  # back to the normal route
+        self.reroute()
 
-    def reroute_loops(self):
-        """Loop arrows run around other nodes, so any node moving affects them."""
-        if self._loop_edges and not self._routing_paused:
+    def reroute(self):
+        """Redo the arrows that run around other nodes, so any node affects them."""
+        if self._watching and not self._routing_paused:
             boxes = self.node_boxes()
-            for edge in self._loop_edges:
+            # Loops last: they keep off the sides that the others come out of.
+            for edge in sorted(self._watching, key=EdgeItem.loops_back):
                 edge.adjust(boxes)
 
     def node_boxes(self) -> list[tuple[float, float, float, float]]:
@@ -189,18 +191,18 @@ class FlowScene(QGraphicsScene):
 
     @contextmanager
     def _batch_routing(self):
-        """Route loop arrows once at the end instead of after every change."""
+        """Route those arrows once at the end instead of after every change."""
         self._routing_paused = True
         try:
             yield
         finally:
             self._routing_paused = False
-            self._refresh_loops()
+            self.refresh_routing()
 
     # -- connection drag ----------------------------------------------------
     def begin_connection(self, node: NodeItem, scene_pos: QPointF):
         self._connect_source = node
-        pen = QPen(QColor(SELECTION_COLOR), 2.0, Qt.DashLine)
+        pen = QPen(QColor(colors.current().selection), 2.0, Qt.DashLine)
         pen.setCapStyle(Qt.RoundCap)
         self._temp_edge = QGraphicsLineItem()
         self._temp_edge.setPen(pen)
@@ -285,7 +287,7 @@ class FlowScene(QGraphicsScene):
         }
 
     def clear_all(self):
-        self._loop_edges = []
+        self._watching = []
         self.clear()
         self._connect_source = None
         self._temp_edge = None
@@ -309,11 +311,8 @@ class FlowScene(QGraphicsScene):
             src = id_map.get(ed.get("from"))
             dst = id_map.get(ed.get("to"))
             if src and dst:
-                edge = EdgeItem(
-                    src, dst, ed.get("label", ""), ed.get("style", DEFAULT_EDGE_STYLE)
-                )
-                self.addItem(edge)
-        self._refresh_loops()
+                self.addItem(EdgeItem.from_dict(ed, src, dst))
+        self.refresh_routing()
         self.set_clean()
 
     # -- clipboard ----------------------------------------------------------
@@ -370,11 +369,9 @@ class FlowScene(QGraphicsScene):
             src = by_id.get(id_map.get(ed.get("from")))
             dst = by_id.get(id_map.get(ed.get("to")))
             if src and dst:
-                self.addItem(
-                    EdgeItem(src, dst, ed.get("label", ""), ed.get("style", DEFAULT_EDGE_STYLE))
-                )
+                self.addItem(EdgeItem.from_dict(ed, src, dst))
         if new_nodes:
-            self._refresh_loops()
+            self.refresh_routing()
             self.mark_changed()
             self.commit_history()
         return new_nodes
@@ -388,24 +385,49 @@ class FlowScene(QGraphicsScene):
         self.finish_active_edit()
         by_id = {n.id: n for n in nodes}
         ordered = sorted(nodes, key=lambda n: (n.pos().y(), n.pos().x(), n.id))
-        links = [(e.source.id, e.dest.id) for e in self.edges()]
-        layer = layers([n.id for n in ordered], links)
+        # Comments are not steps: they stay to the right of the one they explain.
+        beside: dict[str, list[NodeItem]] = {}
+        hosted: set[str] = set()
+        for e in self.edges():
+            for note, host in ((e.source, e.dest), (e.dest, e.source)):
+                if (
+                    note.node_type == "comment"
+                    and host.node_type != "comment"
+                    and note.id not in hosted
+                ):
+                    hosted.add(note.id)
+                    beside.setdefault(host.id, []).append(note)
+        links = [
+            (e.source.id, e.dest.id)
+            for e in self.edges()
+            if e.source.id not in hosted and e.dest.id not in hosted
+        ]
+        layer = layers([n.id for n in ordered if n.id not in hosted], links)
 
         rows: dict[int, list[str]] = {}
-        for nid in by_id:
+        for nid in layer:
             rows.setdefault(layer[nid], []).append(nid)
 
-        v_gap, h_gap = 60.0, 40.0
+        # Wide enough for a branch to come out of the side of its node and turn
+        # down into the two nodes below it.
+        v_gap, h_gap = 60.0, 60.0
         y = 0.0
         with self._batch_routing():
             for li in sorted(rows):
                 row = sorted(rows[li], key=lambda nid: by_id[nid].pos().x())
-                total_w = sum(by_id[nid].width for nid in row) + h_gap * (len(row) - 1)
-                row_h = max(by_id[nid].height for nid in row)
+                line = [n for nid in row for n in (by_id[nid], *beside.get(nid, []))]
+                # Center on the steps; comments at the end just stick out.
+                steps = line[: len(line) - len(beside.get(row[-1], []))]
+                total_w = sum(n.width for n in steps) + h_gap * (len(steps) - 1)
+                row_h = max(n.height for n in line)
                 x = -total_w / 2
-                for nid in row:
-                    node = by_id[nid]
-                    node.setPos(QPointF(_snap(x), _snap(y)))
+                for node in line:
+                    top = y
+                    if node.id in hosted:  # level with the middle of its step
+                        top += (host_h - node.height) / 2
+                    else:
+                        host_h = node.height
+                    node.setPos(QPointF(_snap(x), _snap(top)))
                     x += node.width + h_gap
                 y += row_h + v_gap
         self.mark_changed()

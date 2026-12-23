@@ -1,4 +1,4 @@
-"""The canvas view: pan, zoom, grid backdrop and keyboard shortcuts."""
+"""The canvas view: pan, zoom, grid backdrop, dropped shapes and keyboard shortcuts."""
 
 from __future__ import annotations
 
@@ -8,7 +8,11 @@ from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QGraphicsView
 
-from .constants import GRID_COLOR, GRID_SIZE
+from . import colors
+from .constants import GRID_SIZE, NODE_TYPES
+
+# What the palette puts on a drag: the name of a node type.
+NODE_MIME = "application/x-bananode-node-type"
 
 ZOOM_STEP = 1.15
 MIN_SCALE = 0.2
@@ -43,7 +47,7 @@ class FlowView(QGraphicsView):
             return
         while step * scale < 13:
             step *= 2
-        pen = QPen(QColor(GRID_COLOR))
+        pen = QPen(QColor(colors.current().grid))
         pen.setCosmetic(True)
         pen.setWidth(2)
         painter.setPen(pen)
@@ -84,20 +88,62 @@ class FlowView(QGraphicsView):
         title_font = QFont()
         title_font.setPointSize(14)
         painter.setFont(title_font)
-        painter.setPen(QColor("#9AA5B5"))
+        painter.setPen(QColor(colors.current().hint_title))
         painter.drawText(
             QRectF(0, cy - 44, vp.width(), 30), Qt.AlignCenter,
-            "ダブルクリックしてノードを作成",
+            "左の図形をここへドラッグ、またはダブルクリックでノードを作成",
         )
         sub_font = QFont()
         sub_font.setPointSize(10)
         painter.setFont(sub_font)
-        painter.setPen(QColor("#B4BDCA"))
+        painter.setPen(QColor(colors.current().hint_text))
         painter.drawText(
             QRectF(0, cy - 6, vp.width(), 24), Qt.AlignCenter,
-            "端の ○ をドラッグして接続 ／ ホイールでズーム ／ 左のパレットで図形を選択",
+            "端の ○ をドラッグして接続 ／ ホイールでズーム ／ ダブルクリックでは選択中の図形を追加",
         )
         painter.restore()
+
+    def refresh_colors(self):
+        """Repaint everything after the theme changed."""
+        self.resetCachedContent()  # the backdrop is cached
+        self.viewport().update()
+
+    # -- shapes dropped from the palette --------------------------------------
+    @staticmethod
+    def _dragged_type(event) -> str | None:
+        data = event.mimeData()
+        if not data.hasFormat(NODE_MIME):
+            return None
+        node_type = bytes(data.data(NODE_MIME).data()).decode("utf-8", "replace")
+        return node_type if node_type in NODE_TYPES else None
+
+    def dragEnterEvent(self, event):
+        if self._dragged_type(event):
+            event.acceptProposedAction()
+        else:
+            super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event):
+        if self._dragged_type(event):
+            event.acceptProposedAction()
+        else:
+            super().dragMoveEvent(event)
+
+    def dropEvent(self, event):
+        node_type = self._dragged_type(event)
+        if node_type is None:
+            super().dropEvent(event)
+            return
+        scene = self.scene()
+        scene.finish_active_edit()
+        pos = self.mapToScene(event.position().toPoint())
+        node = scene.add_node(node_type, pos, center=True)
+        scene.commit_history()
+        # Selected and focused: the label can be typed right away.
+        scene.clearSelection()
+        node.setSelected(True)
+        self.setFocus()
+        event.acceptProposedAction()
 
     # -- zoom ---------------------------------------------------------------
     def wheelEvent(self, event):

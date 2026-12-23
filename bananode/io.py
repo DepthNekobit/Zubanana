@@ -1,4 +1,8 @@
-"""Project save/load and PNG/PDF/SVG export."""
+"""Project save/load and PNG/PDF/SVG export.
+
+Exports use the light colors in either theme: they end up on paper and in
+documents.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +11,8 @@ import json
 from PySide6.QtCore import QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QImage, QPageSize, QPainter, QPdfWriter
 from PySide6.QtSvg import QSvgGenerator
+
+from . import colors
 
 EXPORT_MARGIN = 24
 
@@ -45,7 +51,8 @@ def export_png(scene, path: str, scale: float = 2.0) -> bool:
     image.fill(QColor("#FFFFFF"))
     painter = QPainter(image)
     painter.setRenderHint(QPainter.Antialiasing, True)
-    scene.render(painter, QRectF(image.rect()), rect)
+    with colors.using(colors.LIGHT):
+        scene.render(painter, QRectF(image.rect()), rect)
     painter.end()
     return image.save(path)
 
@@ -64,7 +71,8 @@ def export_svg(scene, path: str) -> bool:
     painter = QPainter(generator)
     if not painter.isActive():
         return False  # device could not be opened / written
-    scene.render(painter, QRectF(0, 0, rect.width(), rect.height()), rect)
+    with colors.using(colors.LIGHT):
+        scene.render(painter, QRectF(0, 0, rect.width(), rect.height()), rect)
     painter.end()
     return True
 
@@ -83,6 +91,7 @@ def export_pdf(scene, path: str) -> bool:
     if not painter.isActive():
         return False  # device could not be opened / written
     page = QRectF(0, 0, writer.width(), writer.height())
-    scene.render(painter, page, rect, Qt.KeepAspectRatio)
+    with colors.using(colors.LIGHT):
+        scene.render(painter, page, rect, Qt.KeepAspectRatio)
     painter.end()
     return True

@@ -2,84 +2,99 @@
 
 The chrome (menus, toolbar, status bar) stays neutral and calm so the
 node colors — which encode meaning — remain the most colorful thing on
-screen. Node colors themselves live in :mod:`bananode.constants`.
+screen. The colors of both themes live in :mod:`bananode.colors`.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from dataclasses import asdict
+from string import Template
+
+from PySide6.QtCore import QPointF, QRectF, QSettings, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
     QIcon,
     QPainter,
     QPainterPath,
+    QPalette,
     QPen,
     QPixmap,
     QTransform,
 )
 
-from .constants import EDGE_COLOR, NODE_TYPES
+from . import colors
 
-APP_QSS = """
-QMainWindow { background: #FFFFFF; }
+# $names are fields of colors.Colors.
+APP_QSS = Template("""
+QMainWindow { background: $chrome; }
 QGraphicsView { border: none; }
 
 QMenuBar {
-    background: #FFFFFF;
-    border-bottom: 1px solid #E3E8F0;
+    background: $chrome;
+    border-bottom: 1px solid $chrome_border;
     padding: 2px 6px;
 }
-QMenuBar::item { padding: 5px 10px; border-radius: 6px; color: #2A3442; }
-QMenuBar::item:selected { background: #EDF2FA; }
-QMenuBar::item:pressed { background: #E3EBF8; }
+QMenuBar::item { padding: 5px 10px; border-radius: 6px; color: $chrome_text; }
+QMenuBar::item:selected { background: $chrome_hover; }
+QMenuBar::item:pressed { background: $chrome_pressed; }
 
 QMenu {
-    background: #FFFFFF;
-    border: 1px solid #D9E0EA;
+    background: $chrome;
+    border: 1px solid $chrome_border;
     padding: 5px;
 }
 QMenu::item {
     padding: 6px 24px 6px 24px;
     border-radius: 6px;
-    color: #2A3442;
+    color: $chrome_text;
 }
-QMenu::item:selected { background: #EAF1FE; }
-QMenu::item:disabled { color: #A8B1BE; }
-QMenu::separator { height: 1px; background: #ECF0F6; margin: 5px 8px; }
+QMenu::item:selected { background: $chrome_hover; }
+QMenu::item:disabled { color: $chrome_disabled; }
+QMenu::separator { height: 1px; background: $chrome_line; margin: 5px 8px; }
 
 QToolBar {
-    background: #FFFFFF;
+    background: $chrome;
     border: none;
-    border-right: 1px solid #E3E8F0;
+    border-right: 1px solid $chrome_border;
     padding: 8px 6px;
     spacing: 2px;
 }
-QToolBar::separator { background: #ECF0F6; height: 1px; margin: 8px 4px; }
+QToolBar::separator { background: $chrome_line; height: 1px; margin: 8px 4px; }
 QToolButton {
     border: 1px solid transparent;
     border-radius: 7px;
     padding: 4px 8px;
-    color: #334052;
+    color: $chrome_text;
 }
-QToolButton:hover { background: #EFF3FA; }
-QToolButton:pressed { background: #E6EDF9; }
+QWidget#palettePanel QToolButton { padding: 3px 2px 2px 2px; font-size: 11px; }
+QToolButton:hover { background: $chrome_hover; }
+QToolButton:pressed { background: $chrome_pressed; }
 QToolButton:checked {
-    background: #E3EDFD;
-    border: 1px solid #C3D5F6;
-    color: #174EA6;
+    background: $chrome_checked;
+    border: 1px solid $chrome_checked_border;
+    color: $chrome_checked_text;
 }
 
 QStatusBar {
-    background: #FFFFFF;
-    border-top: 1px solid #E3E8F0;
-    color: #66707A;
+    background: $chrome;
+    border-top: 1px solid $chrome_border;
+    color: $chrome_muted;
 }
 QStatusBar::item { border: none; }
 
+QLabel#paletteTitle {
+    color: $chrome_muted;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 4px 2px 2px;
+}
+QLabel#statusHint { color: $chrome_muted; font-size: 11px; }
+QLabel#statusZoom { color: $chrome_muted; font-size: 11px; padding-right: 6px; }
+
 QToolTip {
-    background-color: #232E3F;
-    color: #F5F7FA;
+    background-color: $tooltip;
+    color: $tooltip_text;
     border: none;
     padding: 5px 9px;
     font-size: 11px;
@@ -88,21 +103,61 @@ QToolTip {
 QScrollBar:vertical { background: transparent; width: 12px; margin: 2px; }
 QScrollBar:horizontal { background: transparent; height: 12px; margin: 2px; }
 QScrollBar::handle:vertical,
-QScrollBar::handle:horizontal { background: #C9D2DE; border-radius: 4px; }
+QScrollBar::handle:horizontal { background: $scrollbar; border-radius: 4px; }
 QScrollBar::handle:vertical { min-height: 30px; }
 QScrollBar::handle:horizontal { min-width: 30px; }
 QScrollBar::handle:vertical:hover,
-QScrollBar::handle:horizontal:hover { background: #AFBACA; }
+QScrollBar::handle:horizontal:hover { background: $scrollbar_hover; }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
-"""
+""")
 
 
-def apply_theme(app) -> None:
-    """Fusion base style (consistent QSS rendering) + stylesheet + icon."""
+def _settings() -> QSettings:
+    return QSettings(QSettings.defaultFormat(), QSettings.UserScope, "Bananode", "Bananode")
+
+
+def saved_dark_mode() -> bool:
+    """The theme chosen last time; light unless dark mode was switched on."""
+    return _settings().value("dark_mode", False, type=bool)
+
+
+def save_dark_mode(dark: bool) -> None:
+    _settings().setValue("dark_mode", dark)
+
+
+def apply_theme(app, dark: bool = False) -> None:
+    """Fusion base style (consistent QSS rendering) + colors + icon."""
+    colors.use(colors.DARK if dark else colors.LIGHT)
+    c = colors.current()
     app.setStyle("Fusion")
-    app.setStyleSheet(APP_QSS)
+    hints = app.styleHints()
+    if hasattr(hints, "setColorScheme"):  # Qt 6.8+: also colors the title bar
+        hints.setColorScheme(Qt.ColorScheme.Dark if dark else Qt.ColorScheme.Light)
+    app.setPalette(_widget_palette(c))
+    app.setStyleSheet(APP_QSS.substitute(asdict(c)))
     app.setWindowIcon(app_icon())
+
+
+def _widget_palette(c: colors.Colors) -> QPalette:
+    """Colors for what the stylesheet leaves alone, such as dialogs."""
+    palette = QPalette(QColor(c.chrome_hover), QColor(c.chrome))
+    for role, value in (
+        (QPalette.WindowText, c.chrome_text),
+        (QPalette.Text, c.chrome_text),
+        (QPalette.ButtonText, c.chrome_text),
+        (QPalette.PlaceholderText, c.chrome_disabled),
+        (QPalette.Base, c.field),
+        (QPalette.AlternateBase, c.chrome_hover),
+        (QPalette.Highlight, c.selection),
+        (QPalette.HighlightedText, "#FFFFFF" if not c.dark else "#101318"),
+        (QPalette.ToolTipBase, c.tooltip),
+        (QPalette.ToolTipText, c.tooltip_text),
+    ):
+        palette.setColor(role, QColor(value))
+    for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
+        palette.setColor(QPalette.Disabled, role, QColor(c.chrome_disabled))
+    return palette
 
 
 def _pixmap(w: int, h: int) -> QPixmap:
@@ -129,7 +184,7 @@ def node_type_icon(node_type: str) -> QIcon:
     """A mini preview of the node shape, shown in the left palette."""
     from .items import NodeItem  # local import to avoid an import cycle
 
-    meta = NODE_TYPES[node_type]
+    fill, stroke = colors.current().node(node_type)
     node = NodeItem(node_type)
     box_w, box_h = 32.0, 22.0
     s = min((box_w - 5) / node.width, (box_h - 5) / node.height)
@@ -144,15 +199,38 @@ def node_type_icon(node_type: str) -> QIcon:
         (box_w - br.width()) / 2 - br.left(),
         (box_h - br.height()) / 2 - br.top(),
     )
-    painter.setBrush(QColor(meta["fill"]))
-    painter.setPen(QPen(QColor(meta["stroke"]), 1.4))
+    painter.setBrush(QColor(fill))
+    painter.setPen(Qt.NoPen if node_type == "comment" else QPen(QColor(stroke), 1.4))
     painter.drawPath(shape)
     painter.setBrush(Qt.NoBrush)
-    painter.setPen(QPen(QColor(meta["stroke"]), 1.1))
+    painter.setPen(QPen(QColor(stroke), 1.1))
     for deco in node._decoration_paths():
         painter.drawPath(tr.map(deco))
+    if node_type == "comment":  # a bracket alone says little: hint at the text
+        for y, end in ((0.35, 0.85), (0.65, 0.65)):
+            y *= br.height()
+            painter.drawLine(QPointF(br.width() * 0.25, y), QPointF(br.width() * end, y))
     painter.end()
     return QIcon(pm)
+
+
+def node_drag_pixmap(node_type: str, scale: float, pixel_ratio: float) -> QPixmap:
+    """The node as it will appear on the canvas, to carry along under the cursor."""
+    from .items import NodeItem
+
+    node = NodeItem(node_type)
+    pad = 4.0
+    w, h = (node.width + 2 * pad) * scale, (node.height + 2 * pad) * scale
+    pm = QPixmap(round(w * pixel_ratio), round(h * pixel_ratio))
+    pm.setDevicePixelRatio(pixel_ratio)
+    pm.fill(Qt.transparent)
+    painter = QPainter(pm)
+    painter.setOpacity(0.8)
+    painter.scale(scale, scale)
+    painter.translate(pad, pad)
+    node.paint(painter, None)
+    painter.end()
+    return pm
 
 
 def edge_style_icon(style: str) -> QIcon:
@@ -160,7 +238,7 @@ def edge_style_icon(style: str) -> QIcon:
     pm = _pixmap(32, 22)
     painter = QPainter(pm)
     painter.setRenderHint(QPainter.Antialiasing, True)
-    pen = QPen(QColor(EDGE_COLOR), 1.8)
+    pen = QPen(QColor(colors.current().edge), 1.8)
     pen.setCapStyle(Qt.RoundCap)
     pen.setJoinStyle(Qt.RoundJoin)
     painter.setPen(pen)

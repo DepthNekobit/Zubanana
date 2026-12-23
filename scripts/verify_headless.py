@@ -10,15 +10,22 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PySide6.QtCore import QPointF, Qt  # noqa: E402
-from PySide6.QtGui import QInputMethodEvent  # noqa: E402
+from PySide6.QtCore import QMimeData, QPoint, QPointF, QSettings, Qt  # noqa: E402
+from PySide6.QtGui import QDropEvent, QImage, QInputMethodEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from bananode import io  # noqa: E402
+from bananode import colors, io  # noqa: E402
+from bananode.constants import NODE_TYPES  # noqa: E402
 from bananode.mainwindow import MainWindow  # noqa: E402
+from bananode.routing import SIDES  # noqa: E402
+from bananode.theme import saved_dark_mode  # noqa: E402
+from bananode.view import NODE_MIME  # noqa: E402
 
 OUT = os.environ.get("VERIFY_OUT", "/tmp/bananode_verify")
 os.makedirs(OUT, exist_ok=True)
+# Keep the user's own settings out of it.
+QSettings.setDefaultFormat(QSettings.IniFormat)
+QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, OUT)
 
 
 def main():
@@ -255,10 +262,106 @@ def main():
         assert node.text == text and not node._editing, f"lost {text!r}: {node.text!r}"
     scene.clearSelection()
     assert not win.view.testAttribute(Qt.WA_InputMethodEnabled), "IME off without selection"
+
+    # 16. Arrows run top to bottom: a branch comes out of the side of its node
+    #     when the target is diagonally below, and enters the target at the top.
+    scene.clear_all()
+    scene.reset_history()
+    cond = scene.add_node("decision", QPointF(0, 0), center=True, text="?")
+    left = scene.add_node("process", QPointF(-200, 160), center=True, text="L")
+    right = scene.add_node("process", QPointF(200, 160), center=True, text="R")
+    end = scene.add_node("terminal", QPointF(0, 320), center=True, text="E")
+    no = scene.add_edge(cond, left, "No")
+    yes = scene.add_edge(cond, right, "Yes")
+    merge = scene.add_edge(left, end)
+    assert no._sides == ("left", "top"), f"lower left: {no._sides}"
+    assert yes._sides == ("right", "top"), f"lower right: {yes._sides}"
+    assert merge._sides == ("bottom", "top"), f"other nodes: {merge._sides}"
+    assert no._tip == left.side_anchor("top"), "arrow ends at the top"
+    copy = scene.add_node("process", left.pos() + QPointF(20, 20))
+    assert no._sides == ("left", "top"), "a copy on top of the target changes nothing"
+    scene.remove_node(copy)
+    scene.remove_edge(yes)
+    skip = scene.add_edge(cond, end)  # straight down, nothing in the way
+    assert skip._sides == ("bottom", "top"), f"directly below: {skip._sides}"
+    right.setPos(QPointF(-60, 140))  # now a node is
+    assert skip._sides[0] in ("left", "right"), "goes round a node in the way"
+    assert not skip.shape().intersects(right.sceneBoundingRect()), "arrow hidden"
+
+    # 17. Sides and position set by hand win, survive reload and can be undone.
+    scene.commit_history()
+    before = scene.to_dict()
+    no.set_sides("bottom", None)
+    assert no._sides == ("bottom", "top"), "side set by hand"
+    usual = no._route.base
+    no.drag_bend(QPointF(0, usual + 20))
+    assert abs(no.bend) >= 10, "line shifted by hand"
+    scene.commit_history()
+    after = scene.to_dict()
+    scene.load_dict(after)
+    assert scene.to_dict() == after, "adjustments survive reload"
+    scene.history.undo()
+    assert scene.to_dict() == before, "adjustments can be undone"
+    scene.history.redo()
+    no = next(e for e in scene.edges() if e.label == "No")
+    no.setSelected(True)
+    assert all(h.isVisible() for h in no._handles), "grips on the selected arrow"
+    no.reset_adjustment()
+    assert "from_side" not in no.to_dict() and no._sides[0] == "left", "back to automatic"
+
+    # 18. Comments hang beside their step and are not part of the flow.
+    scene.clear_all()
+    scene.reset_history()
+    cond = scene.add_node("decision", QPointF(0, 0), text="?")
+    scene.add_edge(cond, scene.add_node("process", QPointF(0, 200)))
+    note = scene.add_node("comment", QPointF(400, 0), text="memo")
+    tie = scene.add_edge(cond, note)
+    scene.auto_layout()
+    assert tie._sides == ("right", "left"), f"comment side: {tie._sides}"
+    assert note.pos().x() > cond.pos().x() + cond.width, "comment beside its step"
+    assert abs(note.center_scene().y() - cond.center_scene().y()) <= 10, "level with it"
+    scene.remove_node(note)
+    # Every shape: a line ends on the outline on all four sides.
+    for kind in NODE_TYPES:
+        node = scene.add_node(kind, QPointF(1000, 1000))
+        outline = node.mapToScene(node._shape_path())
+        for side, (dx, dy) in SIDES.items():
+            p, out = node.side_anchor(side), QPointF(dx, dy) * 4
+            assert outline.contains(p - out) and not outline.contains(p + out), (
+                f"{kind}: line does not meet the outline at the {side}"
+            )
+        scene.remove_node(node)
+
+    # 19. A shape dragged from the palette lands where it is dropped.
+    count = len(scene.nodes())
+    data = QMimeData()
+    data.setData(NODE_MIME, b"database")
+    spot = QPoint(300, 200)
+    win.view.dropEvent(
+        QDropEvent(QPointF(spot), Qt.CopyAction, data, Qt.LeftButton, Qt.NoModifier)
+    )
+    assert len(scene.nodes()) == count + 1, "drop adds a node"
+    dropped = scene.single_selected_node()
+    offset = dropped.center_scene() - win.view.mapToScene(spot)
+    assert dropped.node_type == "database", "drop keeps the shape"
+    assert max(abs(offset.x()), abs(offset.y())) <= 11, f"dropped off by {offset}"
+    assert scene.default_type() == "process", "dragging does not pick the shape"
+
+    # 20. Dark mode: light by default, remembered, and exports stay light.
+    assert not colors.current().dark, "light is the default"
+    win._dark_action.setChecked(True)
+    assert colors.current().dark and saved_dark_mode(), "dark mode on and remembered"
+    dark_png = os.path.join(OUT, "dark.png")
+    assert io.export_png(scene, dark_png), "export in dark mode"
+    assert QImage(dark_png).pixelColor(2, 2).lightness() > 230, "exports stay light"
+    assert colors.current().dark, "export leaves the theme alone"
+    win._dark_action.setChecked(False)
+    assert not colors.current().dark and not saved_dark_mode(), "back to light"
     win.hide()
 
     print("OK  nodes/edges/connect/save/load/export/delete/inline-edit/"
-          "undo-redo/copy-paste/edge-styles/auto-layout/loops/ime all verified")
+          "undo-redo/copy-paste/edge-styles/auto-layout/loops/ime/"
+          "top-down-arrows/manual-arrows/palette-drop/dark-mode all verified")
     print("PNG:", png, os.path.getsize(png), "bytes")
     print("PDF:", pdf, os.path.getsize(pdf), "bytes")
     print("SVG:", svg, os.path.getsize(svg), "bytes")
