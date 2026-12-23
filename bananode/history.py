@@ -61,5 +61,8 @@ class History:
         self._suspended = True
         try:
             self.scene.load_dict(copy.deepcopy(snapshot))
+            # load_dict() marks the scene clean (it is also used to open files),
+            # but an undone/redone state is not what is on disk.
+            self.scene.mark_changed()
         finally:
             self._suspended = False

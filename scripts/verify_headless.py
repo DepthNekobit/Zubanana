@@ -154,6 +154,15 @@ def main():
     scene.history.redo()  # 2 nodes + edge
     assert len(scene.nodes()) == 2 and len(scene.edges()) == 1, "redo restored all"
 
+    # 10b. Undo / redo must keep the unsaved-changes flag, otherwise closing the
+    #      window skips the save prompt and the work is lost.
+    scene.set_clean()
+    scene.history.undo()
+    assert scene.is_dirty(), "undo leaves unsaved changes"
+    scene.set_clean()
+    scene.history.redo()
+    assert scene.is_dirty(), "redo leaves unsaved changes"
+
     # 11. Copy / paste (with an internal edge) and duplicate.
     for n in scene.nodes():
         n.setSelected(True)

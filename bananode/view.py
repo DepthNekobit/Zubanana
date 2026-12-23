@@ -30,6 +30,8 @@ class FlowView(QGraphicsView):
         self._panning = False
         self._pan_last = QPoint()
         self._scale = 1.0
+        self._hint_visible = not scene.nodes()
+        scene.changed.connect(self._sync_empty_hint)
 
     # -- canvas decor -------------------------------------------------------
     def drawBackground(self, painter: QPainter, rect: QRectF):
@@ -57,6 +59,17 @@ class FlowView(QGraphicsView):
             y += step
         if points:
             painter.drawPoints(QPolygonF(points))
+
+    def _sync_empty_hint(self, _region=None):
+        """Repaint fully when the empty-canvas hint appears or disappears.
+
+        The view only repaints the area of changed items, which would leave
+        the hint text behind after the first node is added.
+        """
+        visible = not self.scene().nodes()
+        if visible != self._hint_visible:
+            self._hint_visible = visible
+            self.viewport().update()
 
     def drawForeground(self, painter: QPainter, rect: QRectF):
         super().drawForeground(painter, rect)
