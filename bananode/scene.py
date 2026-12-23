@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 from PySide6.QtCore import QPointF, Qt, QLineF
 from PySide6.QtGui import QColor, QPen, QTransform
 from PySide6.QtWidgets import QGraphicsLineItem, QGraphicsScene
@@ -14,6 +16,7 @@ from .constants import (
     PROJECT_VERSION,
     SELECTION_COLOR,
 )
+from .graph import layers, loop_groups
 from .history import History
 from .items import EdgeItem, NodeItem
 
@@ -35,7 +38,10 @@ class FlowScene(QGraphicsScene):
         self._editing_node: NodeItem | None = None
         self._clipboard: dict | None = None
         self._dirty = False
+        self._loop_edges: list[EdgeItem] = []
+        self._routing_paused = False
         self.history = History(self)
+        self.selectionChanged.connect(self.sync_input_focus)
 
     # -- state --------------------------------------------------------------
     def set_default_type(self, node_type: str):
@@ -64,6 +70,20 @@ class FlowScene(QGraphicsScene):
         if self._editing_node is not None:
             self._editing_node.commit_edit()
 
+    def single_selected_node(self) -> NodeItem | None:
+        nodes = [it for it in self.selectedItems() if isinstance(it, NodeItem)]
+        return nodes[0] if len(nodes) == 1 else None
+
+    def sync_input_focus(self):
+        """Give keyboard focus to the single selected node.
+
+        Qt only enables the IME while the focused item accepts input methods,
+        so without this, typing on a selected node bypasses Japanese input.
+        """
+        if self._editing_node is not None or not self.hasFocus():
+            return
+        self.setFocusItem(self.single_selected_node())
+
     def mark_changed(self):
         self._dirty = True
 
@@ -91,6 +111,7 @@ class FlowScene(QGraphicsScene):
             pos = scene_pos
         node.setPos(pos)
         self.addItem(node)
+        self.reroute_loops()
         self.mark_changed()
         return node
 
@@ -108,6 +129,7 @@ class FlowScene(QGraphicsScene):
                 return edge  # avoid duplicate arrows
         edge = EdgeItem(source, dest, label, style or self._default_edge_style)
         self.addItem(edge)
+        self._refresh_loops()
         self.mark_changed()
         return edge
 
@@ -115,24 +137,65 @@ class FlowScene(QGraphicsScene):
         for edge in list(node.edges):
             self.remove_edge(edge)
         self.removeItem(node)
+        self.reroute_loops()
         self.mark_changed()
 
     def remove_edge(self, edge: EdgeItem):
         edge.detach()
         self.removeItem(edge)
+        self._refresh_loops()
         self.mark_changed()
 
     def delete_selected(self):
         removed = False
-        for item in list(self.selectedItems()):
-            if isinstance(item, NodeItem):
-                self.remove_node(item)
-                removed = True
-            elif isinstance(item, EdgeItem):
-                self.remove_edge(item)
-                removed = True
+        with self._batch_routing():
+            for item in list(self.selectedItems()):
+                if isinstance(item, NodeItem):
+                    self.remove_node(item)
+                    removed = True
+                elif isinstance(item, EdgeItem):
+                    self.remove_edge(item)
+                    removed = True
         if removed:
             self.commit_history()
+
+    # -- loops --------------------------------------------------------------
+    def _refresh_loops(self):
+        """Work out which arrows are part of a loop, after arrows changed."""
+        if self._routing_paused:
+            return
+        edges = self.edges()
+        links = [(e.source.id, e.dest.id) for e in edges]
+        group = loop_groups(sorted(n.id for n in self.nodes()), links)
+        previous = self._loop_edges
+        self._loop_edges = []
+        for edge in edges:
+            edge.in_loop = group[edge.source.id] == group[edge.dest.id]
+            if edge.in_loop:
+                self._loop_edges.append(edge)
+            elif edge in previous:
+                edge.adjust()  # no longer a loop: back to the normal route
+        self.reroute_loops()
+
+    def reroute_loops(self):
+        """Loop arrows run around other nodes, so any node moving affects them."""
+        if self._loop_edges and not self._routing_paused:
+            boxes = self.node_boxes()
+            for edge in self._loop_edges:
+                edge.adjust(boxes)
+
+    def node_boxes(self) -> list[tuple[float, float, float, float]]:
+        return [n.box() for n in self.nodes()]
+
+    @contextmanager
+    def _batch_routing(self):
+        """Route loop arrows once at the end instead of after every change."""
+        self._routing_paused = True
+        try:
+            yield
+        finally:
+            self._routing_paused = False
+            self._refresh_loops()
 
     # -- connection drag ----------------------------------------------------
     def begin_connection(self, node: NodeItem, scene_pos: QPointF):
@@ -222,6 +285,7 @@ class FlowScene(QGraphicsScene):
         }
 
     def clear_all(self):
+        self._loop_edges = []
         self.clear()
         self._connect_source = None
         self._temp_edge = None
@@ -249,6 +313,7 @@ class FlowScene(QGraphicsScene):
                     src, dst, ed.get("label", ""), ed.get("style", DEFAULT_EDGE_STYLE)
                 )
                 self.addItem(edge)
+        self._refresh_loops()
         self.set_clean()
 
     # -- clipboard ----------------------------------------------------------
@@ -309,6 +374,7 @@ class FlowScene(QGraphicsScene):
                     EdgeItem(src, dst, ed.get("label", ""), ed.get("style", DEFAULT_EDGE_STYLE))
                 )
         if new_nodes:
+            self._refresh_loops()
             self.mark_changed()
             self.commit_history()
         return new_nodes
@@ -316,52 +382,31 @@ class FlowScene(QGraphicsScene):
     # -- auto layout --------------------------------------------------------
     def auto_layout(self):
         """Arrange nodes top-down in layers derived from edge direction."""
-        from collections import deque
-
         nodes = self.nodes()
         if not nodes:
             return
         self.finish_active_edit()
         by_id = {n.id: n for n in nodes}
-        succ: dict[str, list[str]] = {nid: [] for nid in by_id}
-        indeg: dict[str, int] = {nid: 0 for nid in by_id}
-        for e in self.edges():
-            if e.source.id in by_id and e.dest.id in by_id:
-                succ[e.source.id].append(e.dest.id)
-                indeg[e.dest.id] += 1
+        ordered = sorted(nodes, key=lambda n: (n.pos().y(), n.pos().x(), n.id))
+        links = [(e.source.id, e.dest.id) for e in self.edges()]
+        layer = layers([n.id for n in ordered], links)
 
-        layer = {nid: 0 for nid in by_id}
-        work = dict(indeg)
-        queue = deque([nid for nid in by_id if work[nid] == 0])
-        if not queue:  # cyclic graph: start from everything
-            queue = deque(by_id.keys())
-        seen: set[str] = set()
-        while queue:
-            nid = queue.popleft()
-            if nid in seen:
-                continue
-            seen.add(nid)
-            for m in succ[nid]:
-                layer[m] = max(layer[m], layer[nid] + 1)
-                work[m] -= 1
-                if work[m] <= 0 and m not in seen:
-                    queue.append(m)
-
-        layers: dict[int, list[str]] = {}
+        rows: dict[int, list[str]] = {}
         for nid in by_id:
-            layers.setdefault(layer[nid], []).append(nid)
+            rows.setdefault(layer[nid], []).append(nid)
 
         v_gap, h_gap = 60.0, 40.0
         y = 0.0
-        for li in sorted(layers):
-            row = sorted(layers[li], key=lambda nid: by_id[nid].pos().x())
-            total_w = sum(by_id[nid].width for nid in row) + h_gap * (len(row) - 1)
-            row_h = max(by_id[nid].height for nid in row)
-            x = -total_w / 2
-            for nid in row:
-                node = by_id[nid]
-                node.setPos(QPointF(_snap(x), _snap(y)))
-                x += node.width + h_gap
-            y += row_h + v_gap
+        with self._batch_routing():
+            for li in sorted(rows):
+                row = sorted(rows[li], key=lambda nid: by_id[nid].pos().x())
+                total_w = sum(by_id[nid].width for nid in row) + h_gap * (len(row) - 1)
+                row_h = max(by_id[nid].height for nid in row)
+                x = -total_w / 2
+                for nid in row:
+                    node = by_id[nid]
+                    node.setPos(QPointF(_snap(x), _snap(y)))
+                    x += node.width + h_gap
+                y += row_h + v_gap
         self.mark_changed()
         self.commit_history()

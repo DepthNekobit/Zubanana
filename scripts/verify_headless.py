@@ -10,7 +10,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PySide6.QtCore import QPointF  # noqa: E402
+from PySide6.QtCore import QPointF, Qt  # noqa: E402
+from PySide6.QtGui import QInputMethodEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from bananode import io  # noqa: E402
@@ -199,8 +200,65 @@ def main():
     ys = [s0.pos().y(), s1.pos().y(), s2.pos().y()]
     assert ys[0] < ys[1] < ys[2], f"auto_layout should stack by depth, got {ys}"
 
+    # 14. A loop must not pull later steps out of order, and the arrow leading
+    #     back has to run beside the nodes instead of behind them.
+    scene.clear_all()
+    scene.reset_history()
+    a, b, c, d = (
+        scene.add_node("process", QPointF(0, i * 20), text=t) for i, t in enumerate("ABCD")
+    )
+    scene.add_edge(a, b)
+    scene.add_edge(b, c)
+    back = scene.add_edge(c, a, "retry")
+    scene.add_edge(c, d)
+    scene.commit_history()
+    scene.auto_layout()
+    ys = [n.pos().y() for n in (a, b, c, d)]
+    assert ys == sorted(set(ys)), f"loop broke the layout order: {ys}"
+    assert back.in_loop and not back.shape().intersects(b.sceneBoundingRect()), "loop hidden"
+    b.setPos(QPointF(b.pos().x() + 60, b.pos().y()))
+    assert not back.shape().intersects(b.sceneBoundingRect()), "loop follows moved nodes"
+    scene.commit_history()
+    scene.history.undo()  # restores through load_dict
+    assert sum(e.in_loop for e in scene.edges()) == 3, "loops known after reload"
+    first = next(n for n in scene.nodes() if n.text == "B")
+    scene.remove_node(first)
+    assert not any(e.in_loop for e in scene.edges()), "loop is gone with its node"
+
+    # 15. An IME can start typing on a selected node (Japanese input).
+    win.show()
+    win.activateWindow()
+    win.view.setFocus()
+    app.processEvents()
+    node = scene.add_node("process", QPointF(0, 0), text="旧")
+    scene.clearSelection()
+    node.setSelected(True)
+    assert win.view.testAttribute(Qt.WA_InputMethodEnabled), "IME enabled on selection"
+    for preedit, commit in (("か", ""), ("かんじ", ""), ("", "漢字")):
+        event = QInputMethodEvent(preedit, [])
+        event.setCommitString(commit)
+        app.sendEvent(win.view, event)
+    app.processEvents()
+    assert node._editing and node._editor.hasFocus(), "editor takes over after composing"
+    node.commit_edit()
+    assert node.text == "漢字", f"IME text was {node.text!r}"
+    assert scene.focusItem() is node, "ready to type again"
+
+    # Closing the editor mid-composition keeps what was typed, both when the
+    # composition began on the node and when it began in the open editor.
+    for text, open_editor in (("途中", False), ("編集中", True)):
+        if open_editor:
+            node.edit_label()
+        app.sendEvent(win.view, QInputMethodEvent(text, []))
+        scene.finish_active_edit()
+        app.processEvents()
+        assert node.text == text and not node._editing, f"lost {text!r}: {node.text!r}"
+    scene.clearSelection()
+    assert not win.view.testAttribute(Qt.WA_InputMethodEnabled), "IME off without selection"
+    win.hide()
+
     print("OK  nodes/edges/connect/save/load/export/delete/inline-edit/"
-          "undo-redo/copy-paste/edge-styles/auto-layout all verified")
+          "undo-redo/copy-paste/edge-styles/auto-layout/loops/ime all verified")
     print("PNG:", png, os.path.getsize(png), "bytes")
     print("PDF:", pdf, os.path.getsize(pdf), "bytes")
     print("SVG:", svg, os.path.getsize(svg), "bytes")

@@ -5,12 +5,13 @@ from __future__ import annotations
 import math
 import uuid
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import (
     QBrush,
     QColor,
     QFont,
     QFontMetricsF,
+    QInputMethodEvent,
     QPainter,
     QPainterPath,
     QPainterPathStroker,
@@ -40,6 +41,10 @@ from .constants import (
     SELECTION_COLOR,
     TEXT_COLOR,
 )
+
+
+# Clearance (px) between a loop-back arrow and the nodes it runs around.
+LOOP_GAP = 24.0
 
 
 def _snap(value: float) -> float:
@@ -122,6 +127,18 @@ class _LabelEditor(QGraphicsTextItem):
             return
         super().keyPressEvent(event)
 
+    def accept_preedit(self):
+        """Keep text that is still being composed in an IME.
+
+        It is not part of the document yet, and Windows only delivers it once
+        the editor is already closed.
+        """
+        composing = self.textCursor().block().layout().preeditAreaText()
+        if composing:
+            event = QInputMethodEvent()
+            event.setCommitString(composing)
+            self.scene().sendEvent(self, event)
+
     def focusOutEvent(self, event):
         super().focusOutEvent(event)
         self.node.commit_edit()
@@ -143,12 +160,19 @@ class NodeItem(QGraphicsItem):
         self.edges: list["EdgeItem"] = []
         self._editor: _LabelEditor | None = None
         self._editing = False
+        # An IME composition was started on the node itself (see inputMethodEvent).
+        self._composing = False
+        self._preedit = ""
+        self._closing = False
         self._hover = False
         self._drop_highlight = False  # set while a connection drag hovers here
 
         self.setFlag(QGraphicsItem.ItemIsMovable, True)
         self.setFlag(QGraphicsItem.ItemIsSelectable, True)
         self.setFlag(QGraphicsItem.ItemSendsGeometryChanges, True)
+        # Focusable + input methods: lets an IME start typing on the node.
+        self.setFlag(QGraphicsItem.ItemIsFocusable, True)
+        self.setFlag(QGraphicsItem.ItemAcceptsInputMethod, True)
         self.setAcceptHoverEvents(True)
         self.setZValue(1)
 
@@ -178,6 +202,8 @@ class NodeItem(QGraphicsItem):
         self._layout_ports()
         for edge in self.edges:
             edge.adjust()
+        if self.scene():
+            self.scene().reroute_loops()
         self.update()
 
     def boundingRect(self) -> QRectF:
@@ -424,7 +450,52 @@ class NodeItem(QGraphicsItem):
         else:
             cursor.select(QTextCursor.Document)
         self._editor.setTextCursor(cursor)
-        self._editor.setFocus()
+        if not self._composing:
+            self._editor.setFocus()
+
+    def inputMethodEvent(self, event):
+        """An IME is composing on the selected node: type into its label.
+
+        The editor opens at once but only takes the focus when the composition
+        is over. Moving focus earlier makes Qt commit the half-typed text,
+        which would then show up twice.
+        """
+        if self._closing:
+            return  # leftover of a composition that was already accepted
+        if not self._composing:
+            if not (event.preeditString() or event.commitString()) or (
+                self.scene().single_selected_node() is not self
+            ):
+                event.ignore()
+                return
+            self._composing = True
+            self.edit_label(initial="")
+        self._preedit = event.preeditString()
+        self.scene().sendEvent(self._editor, event)
+        if not self._preedit:
+            QTimer.singleShot(0, self._finish_composing)
+
+    def _finish_composing(self):
+        if self._composing and not self._preedit:
+            self._composing = False
+            self._editor.setFocus()
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        if self._composing:  # e.g. switched to another window mid-composition
+            self.commit_edit()
+
+    def inputMethodQuery(self, query):
+        if self._composing:
+            value = self._editor.inputMethodQuery(query)
+            if query == Qt.ImCursorRectangle:
+                value = self._editor.mapRectToParent(value)
+            return value
+        if query == Qt.ImCursorRectangle:
+            # Where the IME opens its candidate window before the editor exists.
+            center = self._text_rect().center()
+            return QRectF(center.x(), center.y() - 8, 1, 16)
+        return super().inputMethodQuery(query)
 
     def _position_editor(self):
         if self._editor is None:
@@ -438,6 +509,7 @@ class NodeItem(QGraphicsItem):
     def commit_edit(self):
         if not self._editing or self._editor is None:
             return
+        self._editor.accept_preedit()
         text = self._editor.toPlainText().strip()
         self._teardown_editor()
         self.text = text
@@ -454,8 +526,10 @@ class NodeItem(QGraphicsItem):
 
     def _teardown_editor(self):
         editor = self._editor
+        composing = self._composing
         self._editor = None
         self._editing = False
+        self._composing = False
         if self.scene() and getattr(self.scene(), "_editing_node", None) is self:
             self.scene()._editing_node = None
         if editor is not None:
@@ -463,6 +537,12 @@ class NodeItem(QGraphicsItem):
             if editor.scene() is not None:
                 editor.scene().removeItem(editor)
             editor.setParentItem(None)
+        if composing:  # end the composition in the IME as well
+            self._closing = True
+            self.clearFocus()
+            self._closing = False
+        if self.scene():
+            self.scene().sync_input_focus()
 
     def change_type(self, node_type: str):
         if node_type not in NODE_TYPES or node_type == self.node_type:
@@ -480,12 +560,19 @@ class NodeItem(QGraphicsItem):
             return QPointF(_snap(value.x()), _snap(value.y()))
         if change == QGraphicsItem.ItemPositionHasChanged:
             for edge in self.edges:
-                edge.adjust()
+                if not edge.in_loop:  # those are rerouted together below
+                    edge.adjust()
             if self.scene():
+                self.scene().reroute_loops()
                 self.scene().mark_changed()
         return super().itemChange(change, value)
 
     # -- helpers ------------------------------------------------------------
+    def box(self) -> tuple[float, float, float, float]:
+        """(left, top, right, bottom) in scene coordinates."""
+        x, y = self.pos().x(), self.pos().y()
+        return x, y, x + self.width, y + self.height
+
     def center_scene(self) -> QPointF:
         return self.mapToScene(QPointF(self.width / 2, self.height / 2))
 
@@ -591,6 +678,7 @@ class EdgeItem(QGraphicsItem):
         self._tip_angle = 0.0
         self._mid = QPointF()
         self._hover = False
+        self.in_loop = False  # maintained by the scene
         self._label_ext = 0.0
         self._update_label_ext()
         self.adjust()
@@ -624,8 +712,56 @@ class EdgeItem(QGraphicsItem):
             if self in node.edges:
                 node.edges.remove(self)
 
-    def _anchors(self):
+    def _loop_route(self, node_boxes=None):
+        """Route for an arrow that loops back up: out one side and around.
+
+        Taking the direct way would put it on top of the arrows leading down,
+        or hide it behind the nodes in between. Returns None when the normal
+        route applies.
+        """
+        if not self.in_loop or self.style == "straight" or self.scene() is None:
+            return None
+        src, dst = self.source.box(), self.dest.box()
+        if dst[3] > src[1]:  # not entirely above the source
+            return None
+        if node_boxes is None:
+            node_boxes = self.scene().node_boxes()
+        y1, y2 = (src[1] + src[3]) / 2, (dst[1] + dst[3]) / 2
+        # Only nodes level with the arrow can be in its way.
+        between = [
+            b for b in node_boxes if b[1] < y1 and b[3] > y2 and b != src and b != dst
+        ]
+
+        best = None
+        for sign in (1, -1):  # right first, so it wins ties
+            # (near, far) edges measured outward, so both sides share the code.
+            def span(box):
+                return (box[0], box[2]) if sign > 0 else (-box[2], -box[0])
+
+            start = max(span(src)[1], span(dst)[1])
+            lane = start + LOOP_GAP
+            for near, far in sorted(span(b) for b in between):
+                if near - LOOP_GAP / 2 < lane < far + LOOP_GAP:
+                    lane = far + LOOP_GAP
+            crossings = 0
+            for box in between:
+                near, far = span(box)
+                for y, end in ((y1, src), (y2, dst)):
+                    if box[1] < y < box[3] and near < lane and far > span(end)[1]:
+                        crossings += 1
+            cost = (crossings, lane - start)
+            if best is None or cost < best[0]:
+                best = (cost, sign, sign * lane)
+        _, sign, x = best
+        p1 = self.source.boundary_point(QPointF((src[0] + src[2]) / 2 + sign, y1))
+        p2 = self.dest.boundary_point(QPointF((dst[0] + dst[2]) / 2 + sign, y2))
+        return p1, p2, [QPointF(x, y1), QPointF(x, y2)]
+
+    def _anchors(self, node_boxes=None):
         """(start, end, interior_points) for the current style."""
+        loop = self._loop_route(node_boxes)
+        if loop is not None:
+            return loop
         cs = self.source.center_scene()
         cd = self.dest.center_scene()
         if self.style == "orthogonal":
@@ -659,11 +795,11 @@ class EdgeItem(QGraphicsItem):
         # straight / curved anchor on the outline along the center line
         return self.source.boundary_point(cd), self.dest.boundary_point(cs), []
 
-    def adjust(self):
+    def adjust(self, node_boxes=None):
         self.prepareGeometryChange()
-        p1, p2, interior = self._anchors()
+        p1, p2, interior = self._anchors(node_boxes)
         path = QPainterPath(p1)
-        if self.style == "curved":
+        if self.style == "curved" and not interior:
             ddx, ddy = p2.x() - p1.x(), p2.y() - p1.y()
             if abs(ddy) >= abs(ddx):
                 mid_y = (p1.y() + p2.y()) / 2
@@ -677,7 +813,9 @@ class EdgeItem(QGraphicsItem):
             pts = [p1, *interior, p2]
             if len(pts) > 2:
                 # Rounded elbows keep the orthogonal look but read smoother.
-                path = _rounded_polyline(pts, 9.0)
+                # Curved loop-back arrows use wide ones: a free curve would
+                # cut back in behind the nodes it is meant to go around.
+                path = _rounded_polyline(pts, 40.0 if self.style == "curved" else 9.0)
             else:
                 path.lineTo(p2)
             prev = interior[-1] if interior else p1

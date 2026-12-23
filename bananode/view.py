@@ -228,7 +228,7 @@ class FlowView(QGraphicsView):
             return
         # F2 or Enter edits the label of the single selected node.
         if key in (Qt.Key_F2, Qt.Key_Return, Qt.Key_Enter):
-            node = self._single_selected_node(scene)
+            node = scene.single_selected_node()
             if node is not None:
                 node.edit_label()
                 event.accept()
@@ -238,18 +238,13 @@ class FlowView(QGraphicsView):
         if text and text.isprintable() and not mods & (
             Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier
         ):
-            node = self._single_selected_node(scene)
+            node = scene.single_selected_node()
             if node is not None:
                 node.edit_label(initial=text)
                 event.accept()
                 return
         super().keyPressEvent(event)
 
-    @staticmethod
-    def _single_selected_node(scene):
-        from .items import NodeItem
-
-        if scene is None:
-            return None
-        nodes = [it for it in scene.selectedItems() if isinstance(it, NodeItem)]
-        return nodes[0] if len(nodes) == 1 else None
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self.scene().sync_input_focus()
