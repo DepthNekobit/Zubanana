@@ -2,9 +2,10 @@
 
 import pytest
 from helpers import click, double_click, drag, key, type_text
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtTest import QTest
 
-from zubanana.constants import NODE_TYPES
+from zubanana.constants import GRID_SIZE, NODE_TYPES
 from zubanana.flowchart.routing import SIDES
 
 
@@ -130,6 +131,81 @@ def test_layout_runs_from_top_to_bottom(flow):
     flow.add_edge(b, c)
     flow.auto_layout()
     assert a.pos().y() < b.pos().y() < c.pos().y()
+
+
+def middle(node):
+    return node.center_scene().x()
+
+
+def test_layout_puts_shapes_of_any_width_exactly_below_each_other(flow):
+    column = [flow.add_node(t, QPointF(7 * i, 90 * i)) for i, t in enumerate(NODE_TYPES)]
+    for upper, lower in zip(column, column[1:]):
+        flow.add_edge(upper, lower)
+    flow.auto_layout()
+    steps = [n for n in column if n.node_type != "comment"]
+    assert {middle(n) for n in steps} == {0}
+
+
+@pytest.mark.parametrize("kinds", [("io", "document"), ("connector", "preparation", "process")])
+def test_layout_spreads_a_row_evenly_around_the_middle(flow, kinds):
+    top = flow.add_node("decision", QPointF(0, 0))
+    row = [flow.add_node(k, QPointF(300 * i, 200)) for i, k in enumerate(kinds)]
+    for node in row:
+        flow.add_edge(top, node)
+    flow.auto_layout()
+    assert middle(top) == 0 == sum(middle(n) for n in row)
+    assert len({b - a for a, b in zip(map(middle, row), map(middle, row[1:]))}) == 1
+    assert all(middle(n) % GRID_SIZE == 0 for n in row)
+    for left, right in zip(row, row[1:]):
+        assert right.pos().x() - left.pos().x() - left.width >= 60
+
+
+# -- the grid -----------------------------------------------------------------
+def test_shapes_of_any_width_line_up_on_the_grid(window, flow):
+    a = flow.add_node("terminal", QPointF(3, 0), center=True)
+    b = flow.add_node("decision", QPointF(-4, 150), center=True)
+    c = flow.add_node("process", QPointF(200, 300), center=True)
+    assert middle(a) == middle(b) == 0
+    drag(window.view, c.center_scene(), QPointF(6, 330))
+    assert middle(c) == 0
+    c.change_type("preparation")
+    assert middle(c) == 0
+
+
+def test_nodes_dragged_together_keep_their_places(window, flow):
+    a = flow.add_node("terminal", QPointF(0, 0), center=True)
+    b = flow.add_node("process", QPointF(0, 150), center=True)
+    b.setPos(-73, 122)  # off the grid, like in files of older versions
+    apart = b.pos() - a.pos()
+    a.setSelected(True)
+    b.setSelected(True)
+    flow.commit_history()
+    before, start = flow.to_dict(), a.pos()
+    drag(window.view, a.center_scene(), a.center_scene() + QPointF(63, 41))
+    assert a.pos() - start == QPointF(60, 40) and b.pos() - a.pos() == apart
+    flow.history.undo()
+    assert flow.to_dict() == before, "one step back"
+
+
+def test_a_shaky_click_or_another_button_moves_nothing(window, flow):
+    node = flow.add_node("terminal", QPointF(0, 0), center=True)
+    node.setPos(-80, 0)  # half a step off
+    port, spot = window.view.viewport(), window.view.mapFromScene(node.center_scene())
+    for button, way in ((Qt.LeftButton, 3), (Qt.RightButton, 60)):
+        QTest.mousePress(port, button, Qt.NoModifier, spot)
+        QTest.mouseMove(port, spot + QPoint(way, way))
+        QTest.mouseRelease(port, button, Qt.NoModifier, spot + QPoint(way, way))
+        assert node.pos() == QPointF(-80, 0)
+
+
+def test_opening_a_file_leaves_every_node_where_it_was(flow):
+    flow.add_node("terminal", QPointF(0, 0))
+    flow.add_node("process", QPointF(0, 150))
+    data = flow.to_dict()
+    for node, x in zip(data["nodes"], (-80.0, -73.0)):
+        node["x"] = x
+    flow.load_dict(data)
+    assert flow.to_dict() == data
 
 
 def test_loops_keep_the_order_and_run_beside_the_nodes(flow):

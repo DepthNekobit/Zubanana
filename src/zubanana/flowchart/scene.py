@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from contextlib import contextmanager
 
 from PySide6.QtCore import QLineF, QPointF, Qt
@@ -19,10 +20,6 @@ from ..constants import (
 )
 from .graph import layers, loop_groups
 from .items import EdgeHandle, EdgeItem, NodeItem, PortHandle
-
-
-def _snap(value: float) -> float:
-    return round(value / GRID_SIZE) * GRID_SIZE
 
 
 class FlowScene(CanvasScene):
@@ -82,7 +79,7 @@ class FlowScene(CanvasScene):
             pos = QPointF(scene_pos.x() - node.width / 2, scene_pos.y() - node.height / 2)
         else:
             pos = scene_pos
-        node.setPos(pos)
+        node.setPos(node.snapped(pos))
         self.addItem(node)
         self.reroute()
         self.mark_changed()
@@ -389,7 +386,7 @@ class FlowScene(CanvasScene):
 
         # Wide enough for a branch to come out of the side of its node and turn
         # down into the two nodes below it.
-        v_gap, h_gap = 60.0, 60.0
+        v_gap, h_gap = 60, 60
         y = 0.0
         with self._batch_routing():
             for li in sorted(rows):
@@ -397,9 +394,12 @@ class FlowScene(CanvasScene):
                 line = [n for nid in row for n in (by_id[nid], *beside.get(nid, []))]
                 # Center on the steps; comments at the end just stick out.
                 steps = line[: len(line) - len(beside.get(row[-1], []))]
-                total_w = sum(n.width for n in steps) + h_gap * (len(steps) - 1)
                 row_h = max(n.height for n in line)
-                x = -total_w / 2
+                # The same distance between all middles, which puts each of them
+                # on a grid line and a single node right in the center.
+                two = 2 * GRID_SIZE
+                pitch = math.ceil((max(n.width for n in line) + h_gap) / two) * two
+                x = -(len(steps) - 1) * pitch / 2
                 host_h = 0.0
                 for node in line:
                     top = y
@@ -407,8 +407,8 @@ class FlowScene(CanvasScene):
                         top += (host_h - node.height) / 2
                     else:
                         host_h = node.height
-                    node.setPos(QPointF(_snap(x), _snap(top)))
-                    x += node.width + h_gap
+                    node.setPos(node.snapped(QPointF(x - node.width / 2, top)))
+                    x += pitch
                 y += row_h + v_gap
         self.mark_changed()
         self.commit_history()

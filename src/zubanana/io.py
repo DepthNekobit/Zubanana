@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 
 from PySide6.QtCore import QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QImage, QPageSize, QPainter, QPdfWriter
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QPageSize, QPainter, QPdfWriter
 from PySide6.QtSvg import QSvgGenerator
 
 from . import colors
@@ -57,6 +57,15 @@ def _content_rect(scene) -> QRectF:
     return rect.adjusted(-EXPORT_MARGIN, -EXPORT_MARGIN, EXPORT_MARGIN, EXPORT_MARGIN)
 
 
+def _resolution() -> int:
+    """Dots per inch for PDF and SVG files.
+
+    Font sizes are in points, and the shapes were laid out for the screen: any
+    other resolution makes the text larger or smaller than its shapes.
+    """
+    return round(QGuiApplication.primaryScreen().logicalDotsPerInch())
+
+
 def export_png(scene, path: str, scale: float = 2.0) -> bool:
     scene.finish_active_edit()
     scene.clearSelection()
@@ -85,6 +94,7 @@ def export_svg(scene, path: str) -> bool:
         return False
     generator = QSvgGenerator()
     generator.setFileName(path)
+    generator.setResolution(_resolution())
     generator.setSize(QSize(int(rect.width()), int(rect.height())))
     generator.setViewBox(QRectF(0, 0, rect.width(), rect.height()))
     generator.setTitle(f"Zubanana {scene.kind}")
@@ -105,7 +115,7 @@ def export_pdf(scene, path: str) -> bool:
         return False
     writer = QPdfWriter(path)
     writer.setPageSize(QPageSize(QPageSize.A4))
-    writer.setResolution(300)
+    writer.setResolution(_resolution())
     writer.setTitle(f"Zubanana {scene.kind}")
     painter = QPainter(writer)
     if not painter.isActive():

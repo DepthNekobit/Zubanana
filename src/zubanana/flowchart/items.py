@@ -146,6 +146,7 @@ class NodeItem(LabelItem):
         self.text = meta["placeholder"]
         self.edges: list[EdgeItem] = []
         self._drop_highlight = False  # set while a connection drag hovers here
+        self._moving: list[tuple[NodeItem, QPointF]] = []  # dragged nodes, where they were
 
         self.setFlag(QGraphicsItem.ItemIsMovable, True)
         self.setFlag(QGraphicsItem.ItemSendsGeometryChanges, True)
@@ -418,16 +419,42 @@ class NodeItem(LabelItem):
             return
         self.node_type = node_type
         meta = NODE_TYPES[node_type]
+        middle = self.pos().x() + self.width / 2
         self.set_size(meta["w"], meta["h"])
+        self.setPos(middle - self.width / 2, self.pos().y())
         if self.scene():
             self.scene().refresh_routing()  # arrows of a branch are routed differently
             self.scene().mark_changed()
             self.scene().commit_history()
 
+    def snapped(self, pos: QPointF) -> QPointF:
+        """The nearest position on the grid.
+
+        It is the middle that goes on a grid line, not the left edge: shapes of
+        different widths can stand exactly below each other.
+        """
+        half = self.width / 2
+        return QPointF(_snap(pos.x() + half) - half, _snap(pos.y()))
+
+    def mousePressEvent(self, event):
+        self._moving = []
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        event.accept()
+        if not self._moving:
+            if not event.buttons() & Qt.LeftButton or not _is_drag(event):
+                return
+            others = [n for n in self.scene().selectedItems() if isinstance(n, NodeItem)]
+            self._moving = [(n, n.pos()) for n in {self, *others}]
+        # This node goes on the grid, and the others keep their places next to it.
+        start = next(pos for node, pos in self._moving if node is self)
+        moved = event.scenePos() - event.buttonDownScenePos(Qt.LeftButton)
+        step = self.snapped(start + moved) - start
+        for node, pos in self._moving:
+            node.setPos(pos + step)
+
     def itemChange(self, change, value):
-        if change == QGraphicsItem.ItemPositionChange:
-            # Snap the top-left position to the grid.
-            return QPointF(_snap(value.x()), _snap(value.y()))
         if change == QGraphicsItem.ItemPositionHasChanged:
             for edge in self.edges:
                 if not edge.avoids_nodes():  # those are rerouted together below

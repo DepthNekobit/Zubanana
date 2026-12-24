@@ -5,9 +5,9 @@ import json
 import pytest
 from helpers import key, topic, type_text
 from PySide6.QtCore import QLibraryInfo, QMimeData, QPoint, QPointF, Qt, QTranslator
-from PySide6.QtGui import QAction, QDropEvent, QImage
+from PySide6.QtGui import QAction, QDropEvent, QFontMetricsF, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QToolButton
+from PySide6.QtWidgets import QGraphicsRectItem, QToolButton
 
 from zubanana import __version__, colors, io
 from zubanana.canvas.view import NODE_MIME
@@ -99,6 +99,21 @@ def test_export(window, chart, tmp_path, kind, name):
     file = tmp_path / f"out.{name}"
     assert export(window.scene, str(file)) and file.stat().st_size > 0
     assert not export(window.scene, str(tmp_path / "missing" / f"out.{name}"))
+
+
+@pytest.mark.parametrize("name", ["png", "pdf", "svg"])
+def test_exported_text_fits_its_shape_like_on_screen(chart, tmp_path, name):
+    class Probe(QGraphicsRectItem):
+        def paint(self, painter, option, widget=None):
+            font = chart.nodes()[0].label_font()
+            heights.append(QFontMetricsF(font, painter.device()).height())
+            heights.append(QFontMetricsF(font).height())
+
+    heights = []
+    chart.addItem(Probe(0, 0, 10, 10))
+    assert getattr(io, f"export_{name}")(chart, str(tmp_path / f"out.{name}"))
+    exported, on_screen = heights
+    assert exported == pytest.approx(on_screen, rel=0.05)
 
 
 def test_export_includes_text_still_being_typed(chart, tmp_path):
