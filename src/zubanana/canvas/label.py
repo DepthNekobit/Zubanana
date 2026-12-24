@@ -64,9 +64,9 @@ class LabelEditor(QGraphicsTextItem):
 
 
 class LabelItem(QGraphicsItem):
-    """A box with a label that can be edited in place.
+    """Something with a label that can be edited in place.
 
-    Subclasses draw the box and the label (while ``_editing`` is off).
+    Subclasses draw it and its label (while ``_editing`` is off).
     """
 
     def __init__(self):
@@ -156,7 +156,7 @@ class LabelItem(QGraphicsItem):
             return  # leftover of a composition that was already accepted
         if not self._composing:
             if not (event.preeditString() or event.commitString()) or (
-                self.scene().single_selected_node() is not self
+                self.scene().single_selected_item() is not self
             ):
                 event.ignore()
                 return
@@ -206,10 +206,12 @@ class LabelItem(QGraphicsItem):
         self._editor.accept_preedit()
         text = self._editor.toPlainText().strip()
         self._teardown_editor()
+        changed = text != self.text
         self.text = text
         self.label_changed()
         if self.scene():
-            self.scene().mark_changed()
+            if changed:
+                self.scene().mark_changed()
             self.scene().commit_history()
 
     def cancel_edit(self):

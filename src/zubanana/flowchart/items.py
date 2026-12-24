@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import uuid
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, QSizeF, Qt
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -21,7 +21,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QGraphicsEllipseItem,
     QGraphicsItem,
-    QInputDialog,
     QMenu,
 )
 
@@ -47,6 +46,9 @@ from .routing import (
     overlap,
     route,
 )
+
+# Room for the first letters while the label of an arrow is being typed.
+MIN_LABEL_WIDTH = 28.0
 
 # Menu names of the sides an arrow can be attached to.
 SIDE_LABELS = {"top": "上", "right": "右", "bottom": "下", "left": "左"}
@@ -77,12 +79,22 @@ def _rounded_polyline(points: list[QPointF], radius: float) -> QPainterPath:
     return path
 
 
+def _is_drag(event) -> bool:
+    """Whether the mouse moved far enough since the press to mean a drag."""
+    moved = event.screenPos() - event.buttonDownScreenPos(Qt.LeftButton)
+    return moved.manhattanLength() >= QApplication.startDragDistance()
+
+
 class PortHandle(QGraphicsEllipseItem):
-    """A small circle on a node edge; dragging from it starts a connection."""
+    """A small circle on a node edge; dragging from it starts a connection.
+
+    A click counts as one on the node.
+    """
 
     def __init__(self, node: NodeItem):
         super().__init__(-PORT_RADIUS, -PORT_RADIUS, 2 * PORT_RADIUS, 2 * PORT_RADIUS, node)
         self.node = node
+        self._dragging = False
         self.setZValue(20)
         self.setVisible(False)
         self.setAcceptedMouseButtons(Qt.LeftButton)
@@ -95,16 +107,28 @@ class PortHandle(QGraphicsEllipseItem):
         painter.drawEllipse(self.rect())
 
     def mousePressEvent(self, event):
-        self.scene().begin_connection(self.node, event.scenePos())
+        self._dragging = False
         event.accept()
 
     def mouseMoveEvent(self, event):
-        self.scene().update_connection(event.scenePos())
         event.accept()
+        if not self._dragging:
+            if not _is_drag(event):
+                return
+            self._dragging = True
+            self.scene().begin_connection(self.node, event.scenePos())
+        self.scene().update_connection(event.scenePos())
 
     def mouseReleaseEvent(self, event):
-        self.scene().finish_connection(event.scenePos())
         event.accept()
+        if self._dragging:
+            self._dragging = False
+            self.scene().finish_connection(event.scenePos())
+        elif event.modifiers() & Qt.ControlModifier:
+            self.node.setSelected(not self.node.isSelected())
+        else:
+            self.scene().clearSelection()
+            self.node.setSelected(True)
 
 
 class NodeItem(LabelItem):
@@ -538,8 +562,7 @@ class EdgeHandle(QGraphicsEllipseItem):
         event.accept()
         node = self._node()
         if not self._dragging:
-            moved = event.screenPos() - event.buttonDownScreenPos(Qt.LeftButton)
-            if moved.manhattanLength() < QApplication.startDragDistance():
+            if not _is_drag(event):
                 return  # a click must not pin anything
             self._dragging = True
             if node is not None:
@@ -559,7 +582,7 @@ class EdgeHandle(QGraphicsEllipseItem):
         event.accept()
 
 
-class EdgeItem(QGraphicsItem):
+class EdgeItem(LabelItem):
     """A directed arrow from ``source`` to ``dest`` node.
 
     ``style`` is one of "orthogonal" (カクカク / right-angle), "straight" or
@@ -580,7 +603,7 @@ class EdgeItem(QGraphicsItem):
         super().__init__()
         self.source = source
         self.dest = dest
-        self.label = label
+        self.text = label
         self.style = style if style in EDGE_STYLES else DEFAULT_EDGE_STYLE
         self.from_side = from_side if from_side in SIDES else None
         self.to_side = to_side if to_side in SIDES else None
@@ -589,33 +612,71 @@ class EdgeItem(QGraphicsItem):
         self._route = Route([])
         self._handles: list[EdgeHandle] = []  # created when first selected
         self.setZValue(-1)
-        self.setFlag(QGraphicsItem.ItemIsSelectable, True)
-        self.setAcceptHoverEvents(True)
         source.edges.append(self)
         dest.edges.append(self)
         self._path = QPainterPath()
         self._tip = QPointF()
         self._tip_angle = 0.0
         self._mid = QPointF()
-        self._hover = False
         self.in_loop = False  # maintained by the scene
-        self._label_ext = 0.0
-        self._update_label_ext()
+        self._label_size = QSizeF()  # of the pill around the label
+        self._fit_label()
         self.adjust()
 
-    @staticmethod
-    def _label_font() -> QFont:
+    # -- label --------------------------------------------------------------
+    def label_font(self) -> QFont:
         font = QFont()
         font.setPointSize(9)
         return font
 
-    def _update_label_ext(self):
-        """Half-width of the label pill; keeps boundingRect large enough."""
-        if not self.label:
-            self._label_ext = 0.0
-            return
-        fm = QFontMetricsF(self._label_font())
-        self._label_ext = fm.horizontalAdvance(self.label) / 2 + 12
+    def label_color(self) -> QColor:
+        return QColor(colors.current().label_text)
+
+    def _text_rect(self) -> QRectF:
+        """The pill around the label, in the middle of the line."""
+        size = self._label_size
+        corner = self._mid - QPointF(size.width() / 2, size.height() / 2)
+        return QRectF(corner, size)
+
+    def _fit_label(self):
+        """Size the pill to the label, including what is being typed."""
+        self.prepareGeometryChange()
+        if self._editor is not None:
+            self._editor.setTextWidth(-1)  # as wide as the text needs
+            width = max(self._editor.document().idealWidth(), MIN_LABEL_WIDTH)
+            self._editor.setTextWidth(width)
+            height = self._editor.boundingRect().height()
+            self._label_size = QSizeF(width + 6, height)
+        elif self.text:
+            fm = QFontMetricsF(self.label_font())
+            lines = self.text.split("\n")
+            width = max(fm.horizontalAdvance(line) for line in lines)
+            height = fm.height() + (len(lines) - 1) * fm.lineSpacing()
+            self._label_size = QSizeF(width + 14, height + 6)
+        else:
+            self._label_size = QSizeF()
+
+    def _position_editor(self):
+        if self._editor is not None:
+            self._fit_label()
+            rect = self._editor.boundingRect()
+            rect.moveCenter(self._mid)
+            self._editor.setPos(rect.topLeft())
+
+    def edit_label(self, initial: str | None = None):
+        if self.scene() and not self.isSelected():  # from the context menu
+            self.scene().clearSelection()
+            self.setSelected(True)
+        super().edit_label(initial)
+        self._place_handles()
+
+    def editor_changed(self):
+        self._position_editor()
+
+    def label_changed(self):
+        self._fit_label()
+        self._place_handles()
+        self.update()
 
     def hoverEnterEvent(self, event):
         self._hover = True
@@ -839,7 +900,8 @@ class EdgeItem(QGraphicsItem):
             return
         at_source, at_dest, at_bend = self._handles
         for handle in self._handles:
-            handle.setVisible(self.isSelected())
+            # Not while typing: they would be in the way of the text.
+            handle.setVisible(self.isSelected() and not self._editing)
         # Just off the outline: the node's own ○ handles are right inside it.
         # The one at the target leaves the arrowhead visible.
         total = max(self._path.length(), 1.0)
@@ -851,7 +913,7 @@ class EdgeItem(QGraphicsItem):
         a, b = self._route.points[self._route.bend : self._route.bend + 2]
         a, b = QPointF(*a), QPointF(*b)
         # In the middle of the piece, unless the label is there.
-        label = self._label_rect().adjusted(-8, -8, 8, 8) if self.label else QRectF()
+        label = self._text_rect().adjusted(-8, -8, 8, 8) if self.text else QRectF()
         spots = [a + (b - a) * t for t in (0.5, 0.25, 0.75)]
         at_bend.setPos(next((s for s in spots if not label.contains(s)), spots[0]))
         at_bend.setCursor(
@@ -859,13 +921,22 @@ class EdgeItem(QGraphicsItem):
         )
 
     def boundingRect(self) -> QRectF:
-        extra = ARROW_SIZE + 4 + self._label_ext
-        return self._path.boundingRect().adjusted(-extra, -extra, extra, extra)
+        extra = ARROW_SIZE + 4
+        rect = self._path.boundingRect().adjusted(-extra, -extra, extra, extra)
+        return rect.united(self._text_rect().adjusted(-2, -2, 2, 2))
 
-    def shape(self) -> QPainterPath:
+    def line_shape(self) -> QPainterPath:
+        """The line, wide enough to be hit with the mouse."""
         stroker = QPainterPathStroker()
         stroker.setWidth(12)
         return stroker.createStroke(self._path)
+
+    def shape(self) -> QPainterPath:
+        if self._label_size.isEmpty():
+            return self.line_shape()
+        pill = QPainterPath()
+        pill.addRect(self._text_rect())
+        return self.line_shape().united(pill)
 
     def paint(self, painter: QPainter, option, widget=None):
         if self._path.length() == 0:
@@ -899,7 +970,7 @@ class EdgeItem(QGraphicsItem):
         painter.drawPath(self._path)
         if not self.is_comment():
             self._paint_arrowhead(painter, color)
-        if self.label:
+        if not self._label_size.isEmpty():
             self._paint_label(painter)
 
     def _paint_arrowhead(self, painter: QPainter, color: QColor):
@@ -919,21 +990,17 @@ class EdgeItem(QGraphicsItem):
     def _paint_label(self, painter: QPainter):
         """A small pill, so the text stays readable on top of the line."""
         c = colors.current()
-        bg = self._label_rect()
+        bg = self._text_rect()
         fill = QColor(c.label_fill)
-        fill.setAlpha(242)
-        painter.setPen(QPen(QColor(c.label_border), 1.0))
+        fill.setAlpha(255 if self._editing else 242)
+        painter.setPen(QPen(QColor(c.selection if self._editing else c.label_border), 1.0))
         painter.setBrush(fill)
-        painter.drawRoundedRect(bg, bg.height() / 2, bg.height() / 2)
-        painter.setPen(QPen(QColor(c.label_text)))
-        painter.setFont(self._label_font())
-        painter.drawText(bg, Qt.AlignCenter, self.label)
-
-    def _label_rect(self) -> QRectF:
-        """The pill around the label, in the middle of the line."""
-        fm = QFontMetricsF(self._label_font())
-        w, h = fm.horizontalAdvance(self.label) + 14, fm.height() + 6
-        return QRectF(self._mid.x() - w / 2, self._mid.y() - h / 2, w, h)
+        radius = 4.0 if self._editing else min(bg.height() / 2, 12.0)
+        painter.drawRoundedRect(bg, radius, radius)
+        if not self._editing:
+            painter.setPen(QPen(self.label_color()))
+            painter.setFont(self.label_font())
+            painter.drawText(bg, Qt.AlignCenter, self.text)
 
     def set_style(self, style: str):
         if style not in EDGE_STYLES or style == self.style:
@@ -944,11 +1011,6 @@ class EdgeItem(QGraphicsItem):
         if self.scene():
             self.scene().refresh_routing()  # straight ones ignore other nodes
             self.scene().mark_changed()
-            self.scene().commit_history()
-
-    def mouseDoubleClickEvent(self, event):
-        self.edit_label()
-        event.accept()
 
     def contextMenuEvent(self, event):
         menu = QMenu()
@@ -997,28 +1059,13 @@ class EdgeItem(QGraphicsItem):
             self.scene().commit_history()
         elif chosen.data():
             self.set_style(chosen.data())
-
-    def edit_label(self):
-        views = self.scene().views() if self.scene() else []
-        parent = views[0] if views else None
-        text, ok = QInputDialog.getText(
-            parent, "矢印ラベル", "ラベル (例: Yes / No):", text=self.label
-        )
-        if ok:
-            self.prepareGeometryChange()
-            self.label = text
-            self._update_label_ext()
-            self._place_handles()
-            self.update()
-            if self.scene():
-                self.scene().mark_changed()
-                self.scene().commit_history()
+            self.scene().commit_history()
 
     def to_dict(self) -> dict:
         data = {
             "from": self.source.id,
             "to": self.dest.id,
-            "label": self.label,
+            "label": self.text,
             "style": self.style,
         }
         # Only what was set by hand; without these the path is automatic.

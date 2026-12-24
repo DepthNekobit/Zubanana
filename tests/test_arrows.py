@@ -3,8 +3,8 @@
 from types import SimpleNamespace
 
 import pytest
-from helpers import click, drag
-from PySide6.QtCore import QPointF
+from helpers import click, compose, double_click, drag, key, type_text
+from PySide6.QtCore import QPointF, Qt
 
 
 @pytest.fixture
@@ -22,7 +22,7 @@ def branch(flow):
 
 
 def labelled(flow, text):
-    return next(e for e in flow.edges() if e.label == text)
+    return next(e for e in flow.edges() if e.text == text)
 
 
 def test_branches_leave_sideways_and_arrive_at_the_top(flow, branch):
@@ -43,7 +43,7 @@ def test_arrow_goes_round_a_node_in_its_way(flow, branch):
     assert down._sides == ("bottom", "top")
     branch.right.setPos(QPointF(-60, 140))
     assert down._sides[0] in ("left", "right")
-    assert not down.shape().intersects(branch.right.sceneBoundingRect())
+    assert not down.line_shape().intersects(branch.right.sceneBoundingRect())
 
 
 def test_way_back_to_a_branch_keeps_off_the_way_out(flow, branch):
@@ -104,3 +104,73 @@ def test_grips_are_dragged_with_the_mouse(window, flow, branch):
     grip = middle.scenePos()
     drag(view, grip, grip + QPointF(0, 20))
     assert no.bend
+
+
+# -- labels -------------------------------------------------------------------
+@pytest.mark.parametrize("at", [i / 20 for i in range(1, 20)])
+def test_double_click_anywhere_on_an_arrow_edits_its_label(window, flow, at):
+    """Also on a short one, where the grips take up much of the line."""
+    a = flow.add_node("process", QPointF(0, 0), center=True)
+    b = flow.add_node("process", QPointF(0, 120), center=True)
+    arrow = flow.add_edge(a, b)
+    flow.commit_history()
+    double_click(window.view, arrow._path.pointAtPercent(at))
+    assert flow._editing_node is arrow and len(flow.nodes()) == 2
+    type_text(window.view, "Yes")
+    key(window.view, Qt.Key_Return)
+    assert arrow.text == "Yes" and flow._editing_node is None
+    flow.history.undo()
+    assert flow.edges()[0].text == ""
+
+
+def test_label_can_be_clicked_beside_the_line(window, flow):
+    a = flow.add_node("process", QPointF(0, 0), center=True)
+    b = flow.add_node("process", QPointF(0, 160), center=True)
+    arrow = flow.add_edge(a, b, "a long label")
+    beside = arrow._mid + QPointF(arrow._label_size.width() / 2 - 4, 0)
+    assert not arrow.line_shape().contains(beside)
+    double_click(window.view, beside)
+    assert flow._editing_node is arrow and len(flow.nodes()) == 2
+
+
+def test_typing_on_a_selected_arrow(window, flow, branch):
+    view, arrow = window.view, branch.merge
+    click(view, arrow._path.pointAtPercent(0.5))
+    assert all(h.isVisible() for h in arrow._handles[:2])
+    compose(view, "かく")
+    width = arrow._label_size.width()
+    assert arrow._editing and not any(h.isVisible() for h in arrow._handles)
+    compose(view, "かくにんするひとがいる")
+    assert arrow._label_size.width() > width, "the pill grows while composing"
+    assert arrow.boundingRect().contains(arrow._text_rect())
+    compose(view, commit="確認する人がいる")
+    key(view, Qt.Key_Return)
+    assert arrow.text == "確認する人がいる" and arrow.isSelected()
+    assert all(h.isVisible() for h in arrow._handles[:2])
+
+
+def test_escape_keeps_the_label_and_an_empty_one_removes_it(window, flow, branch):
+    arrow = branch.no
+    for typed, finish, expected in (("X", Qt.Key_Escape, "No"), ("", Qt.Key_Return, "")):
+        arrow.edit_label()
+        arrow._editor.setPlainText(typed)
+        key(window.view, finish)
+        assert arrow.text == expected
+    assert arrow._label_size.isEmpty()
+
+
+# -- line styles --------------------------------------------------------------
+def test_palette_changes_the_selected_arrows_in_one_step(window, flow, branch):
+    before = flow.to_dict()
+    curved = next(a for a in window._style_group.actions() if a.data() == "curved")
+    branch.no.setSelected(True)
+    branch.yes.setSelected(True)
+    curved.trigger()
+    assert [e.style for e in (branch.no, branch.yes, branch.merge)] == [
+        "curved",
+        "curved",
+        "orthogonal",
+    ]
+    assert flow.add_edge(branch.right, branch.end).style == "curved", "new ones too"
+    flow.history.undo()
+    assert flow.to_dict() == before

@@ -5,7 +5,8 @@ import json
 import pytest
 from helpers import key, topic, type_text
 from PySide6.QtCore import QLibraryInfo, QMimeData, QPoint, QPointF, Qt, QTranslator
-from PySide6.QtGui import QDropEvent, QImage
+from PySide6.QtGui import QAction, QDropEvent, QImage
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QToolButton
 
 from zubanana import __version__, colors, io
@@ -115,7 +116,7 @@ def test_shape_dropped_from_the_palette_lands_under_the_cursor(window, flow):
     window.view.dropEvent(
         QDropEvent(QPointF(spot), Qt.CopyAction, data, Qt.LeftButton, Qt.NoModifier)
     )
-    node = flow.single_selected_node()
+    node = flow.single_selected_item()
     offset = node.center_scene() - window.view.mapToScene(spot)
     assert node.node_type == "database"
     assert max(abs(offset.x()), abs(offset.y())) <= 11  # half a grid step
@@ -162,3 +163,52 @@ def test_about_names_the_licenses(window, monkeypatch):
 def test_japanese_texts_of_qt_are_available(app):
     path = QLibraryInfo.path(QLibraryInfo.TranslationsPath)
     assert QTranslator().load("qtbase_ja", path)
+
+
+# -- view ---------------------------------------------------------------------
+def off_center(window):
+    """How far the middle of the diagram is from the middle of the canvas."""
+    view = window.view
+    shown = view.mapFromScene(window.scene.content_rect()).boundingRect().center()
+    return (shown - view.viewport().rect().center()).manhattanLength()
+
+
+@pytest.mark.parametrize("corner", ["topLeft", "center", "bottomRight"])
+def test_whole_diagram_is_centered_wherever_the_mouse_is(window, chart, corner):
+    view = window.view
+    QTest.mouseMove(view.viewport(), getattr(view.viewport().rect(), corner)())
+    view.setAttribute(Qt.WA_UnderMouse)  # not set by itself without a display
+    view.viewport().setAttribute(Qt.WA_UnderMouse)
+    for zoom in (view.zoom_in, view.zoom_out):
+        zoom()
+        view.fit_all()
+        assert off_center(window) <= 4
+        assert view.transform().m11() == pytest.approx(1.0)
+
+
+def test_automatic_layout_shows_the_result(window, chart):
+    window.view.centerOn(3000, 3000)
+    window._arrange_action.trigger()
+    assert off_center(window) <= 4
+
+
+def test_title_marks_unsaved_changes(window, chart, dialogs, tmp_path):
+    assert window.isWindowModified()
+    dialogs.path = str(tmp_path / "chart.lbproj")
+    window.save_project()
+    assert not window.isWindowModified() and "[*]" in window.windowTitle()
+    node = chart.nodes()[0]
+    node.edit_label()
+    node.commit_edit()
+    assert not window.isWindowModified(), "same text as before"
+    chart.add_node("process", QPointF(300, 300))
+    assert window.isWindowModified()
+    window.new_project("mindmap")
+    assert not window.isWindowModified()
+
+
+def test_every_shortcut_is_a_key_combination(window):
+    shortcuts = {a.text(): a.shortcut().toString() for a in window.findChildren(QAction)}
+    assert shortcuts["終了"] == "Ctrl+Q"
+    used = [s for s in shortcuts.values() if s]
+    assert len(used) == len(set(used))

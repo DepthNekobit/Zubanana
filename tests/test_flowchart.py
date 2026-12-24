@@ -1,7 +1,7 @@
 """Flowcharts: nodes, connections, history, clipboard and layout."""
 
 import pytest
-from helpers import double_click, key, type_text
+from helpers import click, double_click, drag, key, type_text
 from PySide6.QtCore import QPointF, Qt
 
 from zubanana.constants import NODE_TYPES
@@ -34,6 +34,36 @@ def test_connection_dropped_on_empty_space_creates_a_node(flow):
     flow.finish_connection(QPointF(400, 400))
     assert len(flow.nodes()) == 2
     assert len(flow.edges()) == 1
+
+
+@pytest.mark.parametrize("side", range(4))
+def test_clicking_a_connection_handle_only_selects_the_node(window, flow, pair, side):
+    a, b = pair
+    before = flow.to_dict()
+    handle = a.mapToScene(a._ports[side].pos())
+    a.set_ports_visible(True)
+    b.setSelected(True)
+    click(window.view, handle)
+    assert flow.selectedItems() == [a]
+    click(window.view, handle, Qt.ControlModifier)
+    assert flow.selectedItems() == []
+    double_click(window.view, handle)
+    assert flow._editing_node is a
+    assert flow.to_dict() == before and not flow.is_connecting()
+
+
+def test_dragging_from_a_connection_handle(window, flow, pair):
+    a, b = pair
+    before = flow.to_dict()
+    b.set_ports_visible(True)
+    handle = b.mapToScene(b._ports[1].pos())
+    drag(window.view, handle, b.center_scene())
+    assert flow.to_dict() == before, "let go on the node itself"
+    drag(window.view, handle, QPointF(a.center_scene().x() + 40, a.center_scene().y()))
+    assert any(e.source is b and e.dest is a for e in flow.edges())
+    a.set_ports_visible(True)
+    drag(window.view, a.mapToScene(a._ports[1].pos()), QPointF(260, 0))
+    assert len(flow.nodes()) == 3 and len(flow.edges()) == 3
 
 
 def test_nodes_are_connected_only_once(flow, pair):
@@ -114,10 +144,10 @@ def test_loops_keep_the_order_and_run_beside_the_nodes(flow):
     flow.auto_layout()
     ys = [n.pos().y() for n in (a, b, c, d)]
     assert ys == sorted(set(ys))
-    assert back.in_loop and not back.shape().intersects(b.sceneBoundingRect())
+    assert back.in_loop and not back.line_shape().intersects(b.sceneBoundingRect())
 
     b.setPos(QPointF(b.pos().x() + 60, b.pos().y()))
-    assert not back.shape().intersects(b.sceneBoundingRect()), "follows moved nodes"
+    assert not back.line_shape().intersects(b.sceneBoundingRect()), "follows moved nodes"
 
     flow.commit_history()
     flow.history.undo()

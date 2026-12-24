@@ -73,7 +73,7 @@ _TEXTS = {
         "  （空白で離すと新しいノードを作って自動接続）\n"
         "・ノードをダブルクリック: その場でラベルを編集（Enterで確定 / Escで取消）\n"
         "・ノードを選択して F2 / Enter、または文字を打つ: すぐにラベルを入力\n"
-        "・矢印をダブルクリック: ラベル（Yes/No など）を編集\n"
+        "・矢印もダブルクリック、または選んで文字を打つ: ラベル（Yes/No など）を入力\n"
         "・矢印をクリックして選択: 両端の●をドラッグでつなぐ位置（上下左右）を変更、\n"
         "  途中の■をドラッグで線をずらす\n"
         "・矢印を右クリック: 線のスタイル（カクカク/直線/曲線）やつなぐ位置を変更、\n"
@@ -82,8 +82,8 @@ _TEXTS = {
         "・ドラッグで移動、Delete で削除\n"
         "・Ctrl+Z 元に戻す / Ctrl+Y やり直し\n"
         "・Ctrl+C コピー / Ctrl+V 貼り付け / Ctrl+D 複製\n"
-        "・「編集 → 自動整列」で上から下へ自動レイアウト\n"
-        "・左パレット「線」: 新しい矢印の既定スタイル（初期はカクカク）\n"
+        "・「編集 → 自動整列」で上から下へ自動レイアウト（全体を表示します）\n"
+        "・左パレット「線」: 選んでいる矢印と、これから引く矢印の線の種類\n"
         "・空白ドラッグ/中ボタン: 画面移動、ホイール: 拡大縮小\n"
         "・Ctrl+1 全体を表示 / Ctrl+0 等倍に戻す\n"
         "・「表示 → ダークモード」で暗い配色に切り替え（書き出す画像は明るい配色のまま）",
@@ -165,6 +165,8 @@ class MainWindow(QMainWindow):
         self.view = CanvasView(self.scene, self)
         self.setCentralWidget(self.view)
         self.current_path: str | None = None
+        for scene in self._scenes.values():
+            scene.dirtyChanged.connect(self._show_unsaved)
 
         self._build_menu()
         self._build_toolbar()
@@ -199,7 +201,8 @@ class MainWindow(QMainWindow):
         self._add_action(export_menu, "PDF…", self.export_pdf)
         self._add_action(export_menu, "SVG…", self.export_svg)
         file_menu.addSeparator()
-        self._add_action(file_menu, "終了", self.close, QKeySequence.Quit)
+        # Not QKeySequence.Quit: on Windows that is a key hardly any keyboard has.
+        self._add_action(file_menu, "終了", self.close, "Ctrl+Q")
 
         edit_menu = bar.addMenu("編集")
         # No accelerators here: the canvas view handles these keys itself so
@@ -212,9 +215,7 @@ class MainWindow(QMainWindow):
         self._add_action(edit_menu, "複製 (Ctrl+D)", lambda: self.scene.duplicate_selected())
         edit_menu.addSeparator()
         self._add_action(edit_menu, "選択を削除 (Delete)", lambda: self.scene.delete_selected())
-        self._arrange_action = self._add_action(
-            edit_menu, "", lambda: self.scene.auto_layout()
-        )
+        self._arrange_action = self._add_action(edit_menu, "", self.arrange)
 
         view_menu = bar.addMenu("表示")
         self._add_action(view_menu, "拡大", self.view.zoom_in, QKeySequence.ZoomIn)
@@ -252,7 +253,7 @@ class MainWindow(QMainWindow):
             ("child", "子を追加", scene.add_to_selected, "選んだトピックに子を追加 (Tab)"),
             ("sibling", "兄弟を追加", scene.add_beside_selected, "同じ段に追加 (Enter)"),
             ("fold", "枝を開閉", scene.toggle_selected, "枝を折りたたむ / 開く (Ctrl+/)"),
-            ("balance", "左右を整える", scene.auto_layout, "枝を左右に均等に振り分ける"),
+            ("balance", "左右を整える", self.arrange, "枝を左右に均等に振り分ける"),
         ):
             act = QAction(topic_icon(icon), text, self)
             act.setData(icon)
@@ -300,8 +301,10 @@ class MainWindow(QMainWindow):
             act.setCheckable(True)
             act.setData(style)
             act.setChecked(style == scene.default_edge_style())
-            act.setToolTip(f"新しい矢印の線: {EDGE_STYLES[style]}")
-            act.triggered.connect(lambda checked, s=style: scene.set_default_edge_style(s))
+            act.setToolTip(
+                f"線: {EDGE_STYLES[style]}\n（選んでいる矢印と、これから引く矢印に使います）"
+            )
+            act.triggered.connect(lambda checked, s=style: scene.choose_edge_style(s))
             self._style_group.addAction(act)
         styles = self._button_grid(self._style_group.actions(), columns=3)
         parts.append(toolbar.addWidget(styles))
@@ -374,6 +377,11 @@ class MainWindow(QMainWindow):
                 part.setVisible(name == kind)
         self._arrange_action.setText(_TEXTS[kind].arrange)
         self._hint_label.setText(_TEXTS[kind].hint)
+
+    def arrange(self):
+        """Lay the document out anew and show the result, wherever it ended up."""
+        self.scene.auto_layout()
+        self.view.fit_all()
 
     # -- file actions -------------------------------------------------------
     def new_project(self, kind: str = FlowScene.kind):
@@ -479,7 +487,12 @@ class MainWindow(QMainWindow):
 
     def _update_title(self):
         name = os.path.basename(self.current_path) if self.current_path else "無題"
-        self.setWindowTitle(f"{name} - {__app_name__} {__version__}")
+        # Qt puts a * in place of [*] while there are unsaved changes.
+        self.setWindowTitle(f"{name}[*] - {__app_name__} {__version__}")
+        self._show_unsaved()
+
+    def _show_unsaved(self):
+        self.setWindowModified(self.scene.is_dirty())
 
     def _show_help(self):
         QMessageBox.information(

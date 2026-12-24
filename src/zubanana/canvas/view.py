@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF, QTransform
 from PySide6.QtWidgets import QGraphicsView
 
 from .. import colors
@@ -186,12 +186,14 @@ class CanvasView(QGraphicsView):
         rect = scene.content_rect()
         if rect.isNull():
             return
-        self.fitInView(rect.adjusted(-60, -60, 60, 60), Qt.KeepAspectRatio)
-        m = self.transform().m11()
-        target = max(MIN_SCALE, min(1.0, m))
-        if abs(target - m) > 1e-9:
-            self.scale(target / m, target / m)
-        self._scale = self.transform().m11()
+        rect = rect.adjusted(-60, -60, 60, 60)
+        port = self.viewport().size()
+        fitting = min(port.width() / rect.width(), port.height() / rect.height())
+        self._scale = max(MIN_SCALE, min(1.0, fitting))
+        # Not scale(): that keeps the place under the mouse where it is, so
+        # the diagram would end up off the center.
+        self.setTransform(QTransform.fromScale(self._scale, self._scale))
+        self.centerOn(rect.center())
         self.zoomChanged.emit(self._scale)
 
     # -- pan ----------------------------------------------------------------
@@ -296,21 +298,21 @@ class CanvasView(QGraphicsView):
             scene.clearSelection()
             event.accept()
             return
-        # F2 or Enter edits the label of the single selected node.
+        # F2 or Enter edits the label of the single selected item.
         if key in (Qt.Key_F2, Qt.Key_Return, Qt.Key_Enter):
-            node = scene.single_selected_node()
-            if node is not None:
-                node.edit_label()
+            item = scene.single_selected_item()
+            if item is not None:
+                item.edit_label()
                 event.accept()
                 return
-        # Start typing on a selected node to replace its label immediately.
+        # Start typing on a selected item to replace its label immediately.
         text = event.text()
         if text and text.isprintable() and not mods & (
             Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier
         ):
-            node = scene.single_selected_node()
-            if node is not None:
-                node.edit_label(initial=text)
+            item = scene.single_selected_item()
+            if item is not None:
+                item.edit_label(initial=text)
                 event.accept()
                 return
         super().keyPressEvent(event)

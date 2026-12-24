@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 
 from PySide6.QtCore import QLineF, QPointF, Qt
-from PySide6.QtGui import QColor, QPen, QTransform
+from PySide6.QtGui import QColor, QPen
 from PySide6.QtWidgets import QGraphicsLineItem
 
 from .. import colors
@@ -18,7 +18,7 @@ from ..constants import (
     PROJECT_VERSION,
 )
 from .graph import layers, loop_groups
-from .items import EdgeItem, NodeItem
+from .items import EdgeHandle, EdgeItem, NodeItem, PortHandle
 
 
 def _snap(value: float) -> float:
@@ -52,6 +52,16 @@ class FlowScene(CanvasScene):
 
     def default_edge_style(self) -> str:
         return self._default_edge_style
+
+    def choose_edge_style(self, style: str):
+        """Use a line style for the selected arrows and for new ones."""
+        self.finish_active_edit()
+        self.set_default_edge_style(style)
+        with self._batch_routing():
+            for item in self.selectedItems():
+                if isinstance(item, EdgeItem):
+                    item.set_style(style)
+        self.commit_history()
 
     def is_connecting(self) -> bool:
         return self._connect_source is not None
@@ -201,6 +211,8 @@ class FlowScene(CanvasScene):
             return
 
         target = self._node_at(scene_pos, exclude=source)
+        if target is None and source.contains(source.mapFromScene(scene_pos)):
+            return  # back where it started: never mind
         if target is None:
             # Drop on empty canvas: create a new node and connect to it.
             target = self.add_node(self._default_type, scene_pos, center=True)
@@ -209,8 +221,6 @@ class FlowScene(CanvasScene):
         self.commit_history()
 
     def _node_at(self, scene_pos: QPointF, exclude: NodeItem | None = None) -> NodeItem | None:
-        from .items import PortHandle
-
         for item in self.items(scene_pos):
             if isinstance(item, NodeItem) and item is not exclude:
                 return item
@@ -220,11 +230,18 @@ class FlowScene(CanvasScene):
 
     # -- mouse --------------------------------------------------------------
     def mouseDoubleClickEvent(self, event):
-        item = self.itemAt(event.scenePos(), QTransform())
+        # Ask the view, which goes by whole pixels like the clicks do.
+        view = event.widget().parent()
+        item = view.itemAt(view.mapFromScene(event.scenePos()))
         if item is None:
             node = self.add_node(self._default_type, event.scenePos(), center=True)
             self.commit_history()
             node.edit_label()
+            event.accept()
+            return
+        # What is under the mouse now may be a handle that covers what is meant.
+        if isinstance(item, (EdgeHandle, PortHandle)):
+            (item.edge if isinstance(item, EdgeHandle) else item.node).edit_label()
             event.accept()
             return
         super().mouseDoubleClickEvent(event)
@@ -240,7 +257,7 @@ class FlowScene(CanvasScene):
         # Deterministic ordering keeps snapshot comparison (undo/redo) stable.
         nodes = sorted(self.nodes(), key=lambda n: n.id)
         edges = sorted(
-            self.edges(), key=lambda e: (e.source.id, e.dest.id, e.label, e.style)
+            self.edges(), key=lambda e: (e.source.id, e.dest.id, e.text, e.style)
         )
         return {
             "version": PROJECT_VERSION,

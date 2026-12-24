@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF
+from PySide6.QtCore import QRectF, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QGraphicsScene
 
@@ -26,6 +26,9 @@ class CanvasScene(QGraphicsScene):
     uses_tab_key = False
 
     history: History
+
+    # There are unsaved changes now, or no longer.
+    dirtyChanged = Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -62,13 +65,18 @@ class CanvasScene(QGraphicsScene):
         self.history.reset()
 
     def mark_changed(self):
-        self._dirty = True
+        self._set_dirty(True)
 
     def is_dirty(self) -> bool:
         return self._dirty
 
     def set_clean(self):
-        self._dirty = False
+        self._set_dirty(False)
+
+    def _set_dirty(self, dirty: bool):
+        if dirty != self._dirty:
+            self._dirty = dirty
+            self.dirtyChanged.emit(dirty)
 
     # -- labels -------------------------------------------------------------
     def finish_active_edit(self):
@@ -76,16 +84,17 @@ class CanvasScene(QGraphicsScene):
         if self._editing_node is not None:
             self._editing_node.commit_edit()
 
-    def single_selected_node(self) -> LabelItem | None:
-        nodes = [it for it in self.selectedItems() if isinstance(it, LabelItem)]
-        return nodes[0] if len(nodes) == 1 else None
+    def single_selected_item(self) -> LabelItem | None:
+        """The item whose label is meant when the user just starts typing."""
+        items = [it for it in self.selectedItems() if isinstance(it, LabelItem)]
+        return items[0] if len(items) == 1 else None
 
     def sync_input_focus(self):
-        """Give keyboard focus to the single selected node.
+        """Give keyboard focus to the single selected item.
 
         Qt only enables the IME while the focused item accepts input methods,
-        so without this, typing on a selected node bypasses Japanese input.
+        so without this, typing on a selected item bypasses Japanese input.
         """
         if self._editing_node is not None or not self.hasFocus():
             return
-        self.setFocusItem(self.single_selected_node())
+        self.setFocusItem(self.single_selected_item())
