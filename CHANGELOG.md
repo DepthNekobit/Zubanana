@@ -3,7 +3,7 @@
 書き方は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) を、番号の付け方は
 [セマンティック バージョニング](https://semver.org/lang/ja/) を参考にしています。
 
-## [0.3.0] - 未リリース
+## [0.3.0] - 2026-12-24
 
 最初の一般公開版です。
 
