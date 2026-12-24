@@ -1,0 +1,38 @@
+name: 不具合の報告
+description: 動かない、表示がおかしい、など
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 何が起きましたか
+      description: 期待していた動きと、実際の動きを書いてください。画像も貼れます。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 起こし方
+      placeholder: |
+        1. 新しいマインドマップを作る
+        2. …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Zubanana のバージョン
+      description: ウィンドウのタイトルに表示されています。
+      placeholder: 0.3.0
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: 使っている環境
+      placeholder: Windows 11、zip 版
+  - type: markdown
+    attributes:
+      value: >-
+        図のファイル（.lbproj）を添付するときは、人に見られて困る内容が
+        入っていないか確認してください。この報告は誰でも見られます。

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- A banana drawn as the arrow between two nodes. -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#2F3A4C"/>
+  <path d="M14 21 C15 42 30 53 50 49 C53 48.300 53 44.500 50 44 C36 42 27 34 24 19 Z" fill="#FFD23F"/>
+  <path d="M17.500 21 C19.500 38 32 48.500 50.500 46.500" fill="none" stroke="#E0A81E" stroke-width="2" stroke-linecap="round"/>
+  <rect x="10" y="10" width="18" height="12" rx="3.500" fill="#FFFFFF" stroke="#7FA8E2" stroke-width="2.500"/>
+  <circle cx="51" cy="46" r="5.500" fill="#FFFFFF" stroke="#62BE80" stroke-width="2.500"/>
+</svg>

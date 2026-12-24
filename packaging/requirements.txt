@@ -1,0 +1,4 @@
+# Exact versions for the Windows build. packaging/licenses/ describes this Qt
+# version: after changing it, run packaging/update_licenses.py as well.
+PySide6-Essentials==6.11.1
+pyinstaller==6.22.3

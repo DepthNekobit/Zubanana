@@ -1,0 +1,11 @@
+name: 要望
+description: 新しい機能や改善の提案
+labels: [enhancement]
+body:
+  - type: textarea
+    id: want
+    attributes:
+      label: どんなことができるとうれしいですか
+      description: 何を作るときに困ったのかも書いてもらえると、検討しやすくなります。
+    validations:
+      required: true
