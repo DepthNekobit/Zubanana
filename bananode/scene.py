@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QLineF
-from PySide6.QtGui import QColor, QPainter, QPen, QTransform
-from PySide6.QtWidgets import QGraphicsLineItem, QGraphicsScene
+from PySide6.QtCore import QPointF, Qt, QLineF
+from PySide6.QtGui import QColor, QPen, QTransform
+from PySide6.QtWidgets import QGraphicsLineItem
 
 from . import colors
+from .canvas import CanvasScene
 from .constants import (
     DEFAULT_EDGE_STYLE,
     DEFAULT_NODE_TYPE,
@@ -24,25 +25,20 @@ def _snap(value: float) -> float:
     return round(value / GRID_SIZE) * GRID_SIZE
 
 
-class FlowScene(QGraphicsScene):
+class FlowScene(CanvasScene):
+    kind = "flowchart"
+    accepts_shapes = True
+
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setSceneRect(-4000, -4000, 8000, 8000)
         self._default_type = DEFAULT_NODE_TYPE
         self._default_edge_style = DEFAULT_EDGE_STYLE
         self._connect_source: NodeItem | None = None
         self._temp_edge: QGraphicsLineItem | None = None
         self._drop_target: NodeItem | None = None
-        self._editing_node: NodeItem | None = None
-        self._clipboard: dict | None = None
-        self._dirty = False
         self._watching: list[EdgeItem] = []
         self._routing_paused = False
         self.history = History(self)
-        self.selectionChanged.connect(self.sync_input_focus)
-
-    def drawBackground(self, painter: QPainter, rect: QRectF):
-        painter.fillRect(rect, QColor(colors.current().canvas))
 
     # -- state --------------------------------------------------------------
     def set_default_type(self, node_type: str):
@@ -57,42 +53,8 @@ class FlowScene(QGraphicsScene):
     def default_edge_style(self) -> str:
         return self._default_edge_style
 
-    def commit_history(self):
-        self.history.commit()
-
-    def reset_history(self):
-        self.history.reset()
-
     def is_connecting(self) -> bool:
         return self._connect_source is not None
-
-    def finish_active_edit(self):
-        """Commit any in-progress inline label edit (e.g. on click-away)."""
-        if self._editing_node is not None:
-            self._editing_node.commit_edit()
-
-    def single_selected_node(self) -> NodeItem | None:
-        nodes = [it for it in self.selectedItems() if isinstance(it, NodeItem)]
-        return nodes[0] if len(nodes) == 1 else None
-
-    def sync_input_focus(self):
-        """Give keyboard focus to the single selected node.
-
-        Qt only enables the IME while the focused item accepts input methods,
-        so without this, typing on a selected node bypasses Japanese input.
-        """
-        if self._editing_node is not None or not self.hasFocus():
-            return
-        self.setFocusItem(self.single_selected_node())
-
-    def mark_changed(self):
-        self._dirty = True
-
-    def is_dirty(self) -> bool:
-        return self._dirty
-
-    def set_clean(self):
-        self._dirty = False
 
     # -- element creation ---------------------------------------------------
     def add_node(

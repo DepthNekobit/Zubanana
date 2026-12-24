@@ -256,3 +256,55 @@ def edge_style_icon(style: str) -> QIcon:
     painter.drawPath(path)
     painter.end()
     return QIcon(pm)
+
+
+def topic_icon(name: str) -> QIcon:
+    """Palette icons for mind maps: "child", "sibling", "fold" or "balance"."""
+    c = colors.current()
+    old, new = QColor(c.chrome_muted), QColor(c.selection)
+    pm = _pixmap(32, 22)
+    painter = QPainter(pm)
+    painter.setRenderHint(QPainter.Antialiasing, True)
+
+    def topic(x: float, y: float, color: QColor, width: float = 9.0):
+        painter.setPen(QPen(color, 1.4))
+        fill = QColor(color)
+        fill.setAlpha(50)
+        painter.setBrush(fill)
+        painter.drawRoundedRect(QRectF(x, y - 3, width, 6), 2, 2)
+
+    def link(x1: float, y1: float, x2: float, y2: float, color: QColor):
+        path = QPainterPath(QPointF(x1, y1))
+        middle = (x1 + x2) / 2
+        path.cubicTo(QPointF(middle, y1), QPointF(middle, y2), QPointF(x2, y2))
+        painter.setPen(QPen(color, 1.4))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawPath(path)
+
+    if name == "child":
+        link(12, 11, 20, 11, new)
+        topic(3, 11, old)
+        topic(20, 11, new)
+    elif name == "sibling":
+        link(12, 11, 20, 5, old)
+        link(12, 11, 20, 17, new)
+        topic(3, 11, old)
+        topic(20, 5, old)
+        topic(20, 17, new)
+    elif name == "fold":
+        link(23, 11, 30, 5, old)
+        link(23, 11, 30, 17, old)
+        topic(3, 11, old, 12)
+        painter.setPen(QPen(new, 1.4))
+        painter.drawEllipse(QPointF(19, 11), 4, 4)
+        painter.drawLine(QPointF(17, 11), QPointF(21, 11))
+    else:
+        for x, end in ((20, 24), (12, 8)):
+            link(x, 11, end, 5, new)
+            link(x, 11, end, 17, new)
+        topic(12, 11, old, 8)
+        for x in (2, 24):
+            topic(x, 5, new, 6)
+            topic(x, 17, new, 6)
+    painter.end()
+    return QIcon(pm)

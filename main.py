@@ -1,4 +1,4 @@
-"""Entry point for the Bananode flowchart editor."""
+"""Entry point for Bananode, the flowchart and mind map editor."""
 
 import sys
 

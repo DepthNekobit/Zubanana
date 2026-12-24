@@ -4,7 +4,7 @@ Rather than modelling every operation as a command, the whole scene is
 serialised (via ``scene.to_dict``) at each action boundary. Undo/redo simply
 restore a previous snapshot with ``scene.load_dict``. This is simple, uniform
 across all current and future operations, and plenty fast for hand-drawn
-flowcharts.
+charts.
 """
 
 from __future__ import annotations

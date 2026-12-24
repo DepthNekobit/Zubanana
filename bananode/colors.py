@@ -31,6 +31,10 @@ class Colors:
     label_fill: str
     label_border: str
     label_text: str
+    # Mind maps: the center, and (line, fill) for each branch in turn.
+    center_fill: str
+    center_text: str
+    branches: tuple[tuple[str, str], ...]
     # Window chrome (menus, palette, status bar, dialogs).
     chrome: str
     chrome_border: str
@@ -73,6 +77,18 @@ LIGHT = Colors(
     label_fill="#FFFFFF",
     label_border="#D5DCE6",
     label_text="#3D4A5D",
+    center_fill="#2C3E5B",
+    center_text="#FFFFFF",
+    branches=(
+        ("#DD7A2B", "#FDEFE1"),
+        ("#2596A3", "#E1F4F6"),
+        ("#8159CE", "#F0E9FC"),
+        ("#3E9C5C", "#E4F5E9"),
+        ("#CF4E86", "#FCE8F0"),
+        ("#B98A12", "#FBF3D9"),
+        ("#4E7CC4", "#E7EFFB"),
+        ("#C95448", "#FCE9E7"),
+    ),
     chrome="#FFFFFF",
     chrome_border="#E3E8F0",
     chrome_line="#ECF0F6",
@@ -107,6 +123,18 @@ DARK = Colors(
     label_fill="#2B323E",
     label_border="#475163",
     label_text="#DCE3EC",
+    center_fill="#D5DEEC",
+    center_text="#1B2432",
+    branches=(
+        ("#E99A56", "#40301F"),
+        ("#4FBCC8", "#1C393E"),
+        ("#AB8AEA", "#332A48"),
+        ("#67BE83", "#203A2A"),
+        ("#E57FAA", "#43283A"),
+        ("#D3AC45", "#3B331B"),
+        ("#84A9E4", "#26364F"),
+        ("#E5857A", "#442A29"),
+    ),
     chrome="#232831",
     chrome_border="#363E4B",
     chrome_line="#323945",

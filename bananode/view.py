@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QGraphicsView
 
@@ -19,7 +19,7 @@ MIN_SCALE = 0.2
 MAX_SCALE = 4.0
 
 
-class FlowView(QGraphicsView):
+class CanvasView(QGraphicsView):
     zoomChanged = Signal(float)
 
     def __init__(self, scene, parent=None):
@@ -36,6 +36,14 @@ class FlowView(QGraphicsView):
         self._scale = 1.0
         self._hint_visible = not scene.nodes()
         scene.changed.connect(self._sync_empty_hint)
+
+    def show_scene(self, scene):
+        """Switch to another document."""
+        self.scene().changed.disconnect(self._sync_empty_hint)
+        self.setScene(scene)
+        self._hint_visible = not scene.nodes()
+        scene.changed.connect(self._sync_empty_hint)
+        self.refresh_colors()
 
     # -- canvas decor -------------------------------------------------------
     def drawBackground(self, painter: QPainter, rect: QRectF):
@@ -78,7 +86,7 @@ class FlowView(QGraphicsView):
     def drawForeground(self, painter: QPainter, rect: QRectF):
         super().drawForeground(painter, rect)
         scene = self.scene()
-        if scene is None or not hasattr(scene, "nodes") or scene.nodes():
+        if scene is None or scene.nodes():
             return
         # Empty canvas: show a gentle getting-started hint.
         painter.save()
@@ -109,10 +117,9 @@ class FlowView(QGraphicsView):
         self.viewport().update()
 
     # -- shapes dropped from the palette --------------------------------------
-    @staticmethod
-    def _dragged_type(event) -> str | None:
+    def _dragged_type(self, event) -> str | None:
         data = event.mimeData()
-        if not data.hasFormat(NODE_MIME):
+        if not self.scene().accepts_shapes or not data.hasFormat(NODE_MIME):
             return None
         node_type = bytes(data.data(NODE_MIME).data()).decode("utf-8", "replace")
         return node_type if node_type in NODE_TYPES else None
@@ -176,7 +183,7 @@ class FlowView(QGraphicsView):
         scene = self.scene()
         if scene is None:
             return
-        rect = scene.itemsBoundingRect()
+        rect = scene.content_rect()
         if rect.isNull():
             return
         self.fitInView(rect.adjusted(-60, -60, 60, 60), Qt.KeepAspectRatio)
@@ -192,10 +199,10 @@ class FlowView(QGraphicsView):
         scene = self.scene()
         clicked = self.itemAt(event.position().toPoint())
         # Commit an in-progress inline edit unless the click lands in its editor.
-        editing = getattr(scene, "_editing_node", None) if scene else None
+        editing = scene._editing_node
         if editing is not None and clicked is not editing._editor:
             editing.commit_edit()
-        empty = clicked is None
+        empty = scene.is_background(clicked)
         if event.button() == Qt.MiddleButton or (event.button() == Qt.LeftButton and empty):
             self._panning = True
             self._pan_last = event.position().toPoint()
@@ -234,12 +241,29 @@ class FlowView(QGraphicsView):
             scene.commit_history()
 
     # -- keys ---------------------------------------------------------------
+    def event(self, event):
+        # Qt gives Tab to the text being edited, or else moves the focus with it.
+        if (
+            event.type() == QEvent.KeyPress
+            and event.key() in (Qt.Key_Tab, Qt.Key_Backtab)
+            and self.scene().uses_tab_key
+        ):
+            self.keyPressEvent(event)
+            return True
+        return super().event(event)
+
     def keyPressEvent(self, event):
         scene = self.scene()
         # While a label is being edited, let the text editor handle keys
         # (Delete/Backspace/Ctrl+Z/etc. must edit text, not the scene).
-        if getattr(scene, "_editing_node", None) is not None:
-            super().keyPressEvent(event)
+        if scene._editing_node is not None:
+            if scene._editing_node.editor_key(event):
+                event.accept()
+            else:
+                super().keyPressEvent(event)
+            return
+        if scene.handle_key(event):
+            event.accept()
             return
         key = event.key()
         mods = event.modifiers()

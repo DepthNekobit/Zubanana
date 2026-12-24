@@ -24,14 +24,34 @@ def save_project(scene, path: str):
     scene.set_clean()
 
 
-def load_project(scene, path: str):
+def _read(path: str) -> dict:
     with open(path, "r", encoding="utf-8") as fh:
         data = json.load(fh)
-    scene.load_dict(data)
+    if not isinstance(data, dict):
+        raise ValueError("Bananode のファイルではありません")
+    return data
+
+
+def project_kind(path: str) -> str:
+    """Which type of document a file holds. Flowcharts do not say so."""
+    return _read(path).get("kind", "flowchart")
+
+
+def load_project(scene, path: str):
+    """Load a file. If that fails, the scene stays as it was."""
+    data = _read(path)
+    before, dirty = scene.to_dict(), scene.is_dirty()
+    try:
+        scene.load_dict(data)
+    except Exception:
+        scene.load_dict(before)
+        if dirty:
+            scene.mark_changed()
+        raise
 
 
 def _content_rect(scene) -> QRectF:
-    rect = scene.itemsBoundingRect()
+    rect = scene.content_rect()
     if rect.isEmpty():
         return QRectF()
     return rect.adjusted(-EXPORT_MARGIN, -EXPORT_MARGIN, EXPORT_MARGIN, EXPORT_MARGIN)
@@ -67,7 +87,7 @@ def export_svg(scene, path: str) -> bool:
     generator.setFileName(path)
     generator.setSize(QSize(int(rect.width()), int(rect.height())))
     generator.setViewBox(QRectF(0, 0, rect.width(), rect.height()))
-    generator.setTitle("Bananode flowchart")
+    generator.setTitle(f"Bananode {scene.kind}")
     painter = QPainter(generator)
     if not painter.isActive():
         return False  # device could not be opened / written
@@ -86,7 +106,7 @@ def export_pdf(scene, path: str) -> bool:
     writer = QPdfWriter(path)
     writer.setPageSize(QPageSize(QPageSize.A4))
     writer.setResolution(300)
-    writer.setTitle("Bananode flowchart")
+    writer.setTitle(f"Bananode {scene.kind}")
     painter = QPainter(writer)
     if not painter.isActive():
         return False  # device could not be opened / written

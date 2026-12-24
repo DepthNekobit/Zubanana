@@ -1,4 +1,4 @@
-"""Headless smoke test: build a chart, exercise interactions, export everything.
+"""Headless smoke test: build charts, exercise interactions, export everything.
 
 Run with:  QT_QPA_PLATFORM=offscreen python3 scripts/verify_headless.py
 """
@@ -10,8 +10,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PySide6.QtCore import QMimeData, QPoint, QPointF, QSettings, Qt  # noqa: E402
-from PySide6.QtGui import QDropEvent, QImage, QInputMethodEvent  # noqa: E402
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QSettings, Qt  # noqa: E402
+from PySide6.QtGui import QDropEvent, QImage, QInputMethodEvent, QKeyEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from bananode import colors, io  # noqa: E402
@@ -357,11 +357,71 @@ def main():
     assert colors.current().dark, "export leaves the theme alone"
     win._dark_action.setChecked(False)
     assert not colors.current().dark and not saved_dark_mode(), "back to light"
+
+    # 21. Mind maps: a second type of document in the same window.
+    def press(key, text="", modifiers=Qt.NoModifier):
+        app.sendEvent(win.view, QKeyEvent(QEvent.KeyPress, key, modifiers, text))
+
+    def outline(topic):
+        return {topic.text: [outline(t) for t in topic.subtopics]}
+
+    def topic(text):
+        return next(t for t in mind.nodes() if t.text == text)
+
+    scene.set_clean()
+    win.new_project("mindmap")
+    mind = win.scene
+    assert mind.kind == "mindmap" and win.view.scene() is mind, "mind map shown"
+    win.view.setFocus()
+    for key, text in (
+        (0, "plan"), (Qt.Key_Tab, "a"), (Qt.Key_Tab, "a1"), (Qt.Key_Return, ""),
+        (Qt.Key_Return, "a2"), (Qt.Key_Return, ""), (Qt.Key_Left, "a!"),
+        (Qt.Key_Return, ""), (Qt.Key_Return, "b"), (Qt.Key_Return, ""),
+    ):
+        if key:
+            press(key)
+        for char in text:
+            press(0, char)
+    grown = {"plan": [{"a!": [{"a1": []}, {"a2": []}]}, {"b": []}]}
+    assert outline(mind.center) == grown, f"typed map: {outline(mind.center)}"
+    a, b = topic("a!"), topic("b")
+    assert a.color != b.color, "one color per branch"
+    boxes = [t.box() for t in mind.nodes()]
+    assert not any(
+        p.intersects(q) for i, p in enumerate(boxes) for q in boxes[i + 1:]
+    ), "topics do not overlap"
+    mind.toggle(a)
+    assert not topic("a1").isVisible() and a.button.isVisible(), "folded"
+    mind_file = os.path.join(OUT, "mind.lbproj")
+    io.save_project(mind, mind_file)
+    saved = mind.to_dict()
+    assert io.project_kind(mind_file) == "mindmap", "files say what they hold"
+    assert io.project_kind(proj) == "flowchart", "older files are flowcharts"
+    mind.toggle(a)
+    mind.begin_move(topic("a2"), topic("a2").box().center())
+    mind.update_move(b.box().center())
+    mind.finish_move()
+    moved = {"plan": [{"a!": [{"a1": []}]}, {"b": [{"a2": []}]}]}
+    assert outline(mind.center) == moved, "branch attached elsewhere"
+    mind.history.undo()
+    assert outline(mind.center) == grown, "move undone"
+    io.load_project(mind, mind_file)
+    assert mind.to_dict() == saved, "mind map survives reload"
+    try:
+        io.load_project(mind, proj)
+    except ValueError:
+        pass
+    assert mind.to_dict() == saved, "a failed load changes nothing"
+    for name, export in (("png", io.export_png), ("pdf", io.export_pdf), ("svg", io.export_svg)):
+        assert export(mind, os.path.join(OUT, f"mind.{name}")), f"mind map to {name}"
+    win.new_project()
+    assert win.scene is scene and not scene.nodes(), "back to an empty flowchart"
     win.hide()
 
     print("OK  nodes/edges/connect/save/load/export/delete/inline-edit/"
           "undo-redo/copy-paste/edge-styles/auto-layout/loops/ime/"
-          "top-down-arrows/manual-arrows/palette-drop/dark-mode all verified")
+          "top-down-arrows/manual-arrows/palette-drop/dark-mode/mind-map "
+          "all verified")
     print("PNG:", png, os.path.getsize(png), "bytes")
     print("PDF:", pdf, os.path.getsize(pdf), "bytes")
     print("SVG:", svg, os.path.getsize(svg), "bytes")
